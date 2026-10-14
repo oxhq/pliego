@@ -50,6 +50,30 @@ returned stream when finished. Large snapshots spill to temporary disk; missing,
 changed or descriptor-free results fail. `bytes()` retains its existing direct
 file-read behavior and does not revalidate a retained file after rendering.
 
+### Development native preview and review
+
+The development interface requires an exact matching binary advertising the
+separate `--preview-contract-probe` capability. Published v0.3.3 does not provide
+it. Native compilation, package qualification and the fixture-specific PDF raster
+comparison must pass before this interface is treated as supported matching preview.
+
+```php
+$preview = (new Pliego\Php\PreviewEngine([$binary], $existingPreviewWorkDirectory))
+    ->preview($result);
+$png = $preview->pageBytes(1); // verified native PNG bytes; one-based page number
+// Show the native pages, then acknowledge the selected generation.
+$reviewed = $preview->approve();
+$sameResult = $reviewed->result();
+```
+
+Replay reads the frozen scene/resources and verifies the original PDF; it does
+not render HTML again. Review rechecks the receipt, engine/source identities,
+page inventory and bytes. Changed or pruned artifacts invalidate it. Approval is
+an identity acknowledgement; the application owns access control and persistence.
+Initial native preview rejects variable-font coordinates and non-PNG images and
+has explicit page, pixel and byte admission limits. It is a raster view without
+text selection or an accessibility profile. See ADR 0019 for the exact boundary.
+
 The client negotiates only Pliego's profile-null API 2 tuple. It requests no semantic or
 accessibility conformance profile and makes no PDF/UA claim. API 2 always denies live network access
 and host-font discovery. Fetch remote resources before the render, stage them as local files, and

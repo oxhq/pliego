@@ -14,6 +14,12 @@ mod artifacts;
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
 ))]
+#[path = "api2/preview.rs"]
+mod preview;
+#[cfg(all(
+    feature = "document-session",
+    not(any(target_os = "android", target_env = "ohos"))
+))]
 #[path = "api2/execution.rs"]
 mod execution;
 #[path = "api2/input_job.rs"]
@@ -40,6 +46,11 @@ pub(crate) use artifacts::encode_profile_null_scene;
     not(any(target_os = "android", target_env = "ohos"))
 ))]
 pub(crate) use execution::{Api2CommandOutcome, execute_render};
+#[cfg(all(
+    feature = "document-session",
+    not(any(target_os = "android", target_env = "ohos"))
+))]
+pub(crate) use preview::{execute_preview, write_preview_contract_probe};
 pub(crate) use input_job::ResolvedInputJob;
 #[cfg(all(
     test,

@@ -159,7 +159,8 @@ final readonly class Api2InputJob
         );
     }
 
-    private static function createPrivateRuntimeRoot(string $path): void
+    /** @internal Shared exclusive owner-private root for native render and preview jobs. */
+    public static function createPrivateRuntimeRoot(string $path): void
     {
         if (!@mkdir($path, 0700)) {
             throw new RuntimeException("cannot create exclusive API 2 job root {$path}");

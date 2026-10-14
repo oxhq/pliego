@@ -87,8 +87,34 @@ length, then writes that same snapshot without rendering again. Changes to the
 request builder do not change this result. An altered, missing or pruned PDF fails
 before storage; descriptor-free API 1 results are unsupported by this method.
 Large snapshots spill to temporary disk. Filesystem failures retain the result in
-`DocumentStorageException`. This does not add a preview or a result-bound HTTP
-download: `download()` still performs its own render.
+`DocumentStorageException`.
+
+To download the same rendered result, use `downloadResult()`:
+
+```php
+$document = Document::view('invoice', ['rows' => $rows]);
+$result = $document->render();
+// Review this generation before handing its PDF to the user.
+return $document->downloadResult($result, 'invoice.pdf');
+```
+
+`downloadResult()` creates and verifies a PDF snapshot before returning a Symfony
+`StreamedResponse`. It sends that exact snapshot once, even if the retained source
+is subsequently changed or pruned. Altered or missing source bytes fail before a
+response is returned. Large snapshots spill to temporary disk and are sent in
+bounded chunks; the stream closes after sending, on a send exception, or when an
+unused response is released. Filenames must be plain names without path separators
+or control characters; Unicode names receive an encoded attachment header.
+Each call creates a separate snapshot. The existing `download()` method keeps its
+`BinaryFileResponse` behavior and performs its own render. These methods do not
+themselves provide a preview or prove preview/PDF fidelity.
+
+The development native preview workflow uses the PHP `PreviewEngine` with a
+separately qualified matching binary. Serve `pageBytes(1)` as `image/png` under
+the application's access control; after review, pass `$preview->approve()->result()`
+to `storeResult()` or `downloadResult()`. Acknowledgement revalidates the retained
+generation and native PNG receipt. Published v0.3.3 does not advertise this preview
+capability, and native/public-package fidelity qualification remains a separate gate.
 
 Retrieve or download the document through the same Laravel disk:
 

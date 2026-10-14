@@ -1,0 +1,69 @@
+# ADR 0019: Native preview and review of a retained generation
+
+- Status: Implemented in development; native and product qualification pending
+- Date: 2026-10-14
+
+## Decision
+
+An offline preview consumes the exact public DocumentScene v2 and complete resource
+closure of an existing API 2 delivery. It does not invoke document JavaScript, layout,
+capture or PDF generation. The same strict scene decoder supplies both native
+`vello_cpu` raster and Krilla PDF adapters. Internal scene v1 is only an adapter
+representation after public-v2 validation.
+
+Keep the existing API 2 probe, tuple, result and delivery manifest unchanged. A separate
+`--preview-contract-probe` advertises preview protocol version 1; `preview-api2` accepts
+one bounded compact request on stdin. A fresh owner-private cwd-preview-v1 job contains
+only `input/`, copied from the exact retained delivery closure. The request binds its
+bundle SHA-256. Native handle-bound reads verify the manifest, every entry and exact
+tree before rendering; successful output is atomically published to `output/`.
+
+The preview receipt binds the native engine identity, original bundle/scene/PDF
+descriptors, renderer, scale, DPI and ordered PNG page descriptors. Source and output
+paths are relative. Failure produces no usable success receipt; existing output is
+never overwritten. Callers expose output only after successful process and receipt
+validation. Private staging evidence can remain after failed publication.
+
+## Initial raster profile
+
+The native raster uses one CSS pixel per output pixel, nominal 96 DPI, with page
+extents rounded upward from exact app-unit integers. It preserves positioned glyphs,
+font face/synthetic-bold identity, operation RGBA, paint order, paths and PNG images.
+Nonempty font variations and non-PNG images fail rather than being approximated.
+Links are nonpainting metadata. PNG has no text selection or semantic accessibility.
+
+Before allocation, admission checks 100 pages, 4 million pixels per page, 100 million
+total pixels, and a conservative reservation of 5 bytes/pixel plus 64 KiB/page under
+64 MiB. This reservation is policy, not a codec-size guarantee; it makes the effective
+total-pixel allowance lower than 13.42 million. Encoded pages independently have a
+64 MiB aggregate limit. Bundle inputs are bounded to 128 MiB and the manifest/request
+to 1 MiB. These are development limits, not universal process RAM or latency promises.
+
+Native preview and independently rasterized frozen PDF must pass the declared
+fixture geometry/content/pixel checks before callers can claim a matching preview.
+No API 1 structural-preview result establishes that qualification. A PDF reader is
+an independent export oracle, not a substitute for this native product view.
+
+## SDK and review boundary
+
+`PreviewEngine` negotiates the separate capability and stages hash-bound snapshots;
+the native worker owns staged file-handle and Windows reparse/multilink validation.
+`PreviewResult` retains the source and PNG receipt identities. Approval creates a
+review acknowledgement; it is not authorization or a remote storage transaction.
+Revalidation rejects changed/pruned source or preview bytes and a different render
+result. Applications own authentication, approval persistence and retention.
+
+`PendingDocument::storeResult()` and `downloadResult()` deliver an existing result
+without consulting mutable builder options or rendering again. PDF bytes are copied
+to a spillable private snapshot and verified before storage/response creation; that
+exact snapshot is delivered. Checking and then reopening a mutable path is forbidden.
+Existing one-shot `download()` remains compatible, and does not imply reviewed export.
+
+## Qualification
+
+Require strict capability/framing/closure controls, unsupported and budget cases,
+source/receipt/page tampering, no additional render, snapshot-backed download/storage,
+cleanup on failure, and the real Blade → one render → native preview → review → exact
+PDF delivery gate on a newly compiled exact-source binary. Add independent frozen-PDF
+raster checks for the admitted fidelity corpus. Fake process tests establish SDK
+behavior only. Public publication and coordinated packaging remain separately gated.

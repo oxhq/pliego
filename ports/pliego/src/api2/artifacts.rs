@@ -31,6 +31,18 @@ use super::{closed_object, hex_lower, required, validate_request};
 const SCENE_MEDIA_TYPE: &str = "application/vnd.pliego.document-scene+json";
 const FONT_MEDIA_TYPE: &str = "application/octet-stream";
 
+// Private development admission settings, not throughput or codec-size guarantees.
+const PREVIEW_MAX_PAGES: usize = 100;
+const PREVIEW_MAX_PAGE_PIXELS: u64 = 4_000_000;
+const PREVIEW_MAX_TOTAL_PIXELS: u64 = 100_000_000;
+const PREVIEW_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+// Reserve five bytes per pixel plus 64 KiB per page before raster allocation. This
+// deliberately limits effective total pixels to below 13.42 million (less per-page
+// overhead), even though the independent pixel ceiling is larger. It is an admission
+// policy, not a proof of the PNG encoder's maximum size; actual bytes are checked too.
+const PREVIEW_RESERVED_BYTES_PER_PIXEL: u64 = 5;
+const PREVIEW_RESERVED_BYTES_PER_PAGE: u64 = 64 * 1024;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EncodedResource {
     pub(crate) media_type: &'static str,
@@ -467,6 +479,12 @@ pub(crate) fn render_profile_null_preview(
     encoded: &EncodedProfileNullScene,
 ) -> Result<Vec<Vec<u8>>, ArtifactError> {
     let input = decode_pdf_adapter_input(encoded)?;
+    // The strict decoder above establishes canonical bytes and valid positive page
+    // boxes. Re-read those integer dimensions for checked ceiling conversion rather
+    // than recovering app units from the adapter's floating-point CSS coordinates.
+    let public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes)
+        .map_err(|error| ArtifactError::new(format!("cannot decode preview geometry: {error}")))?;
+    check_preview_geometry_budget(public.pages.iter().map(|page| page.size_app_units))?;
     // Reject unsupported content before rendering any page. Never substitute the default
     // instance for retained variation coordinates or silently omit a non-PNG image.
     for binding in input.fonts.values() {
@@ -484,7 +502,7 @@ pub(crate) fn render_profile_null_preview(
             )));
         }
     }
-    render_pages_png_with_images(
+    let pages = render_pages_png_with_images(
         &input.scene,
         |identity| {
             let binding = input.fonts.get(identity)?;
@@ -505,7 +523,88 @@ pub(crate) fn render_profile_null_preview(
     )
     .map_err(|error| {
         ArtifactError::new(format!("canonical scene preview rendering failed: {error}"))
-    })
+    })?;
+    check_preview_output_budget(pages.iter().map(|page| page.len() as u64))?;
+    Ok(pages)
+}
+
+fn preview_pixel_extent(app_units: i32) -> Result<u64, ArtifactError> {
+    let units = u64::try_from(app_units)
+        .ok()
+        .filter(|units| *units > 0)
+        .ok_or_else(|| ArtifactError::new("preview page extent must be positive"))?;
+    let pixels = units
+        .checked_add(59)
+        .ok_or_else(|| ArtifactError::new("preview page extent overflow"))?
+        / 60;
+    if pixels > u64::from(u16::MAX) {
+        return Err(ArtifactError::new(
+            "preview page extent exceeds raster u16 limit",
+        ));
+    }
+    Ok(pixels)
+}
+
+fn check_preview_geometry_budget(
+    sizes: impl IntoIterator<Item = PublicSize>,
+) -> Result<(), ArtifactError> {
+    let mut page_count = 0_usize;
+    let mut total_pixels = 0_u64;
+    let mut reserved_bytes = 0_u64;
+    for size in sizes {
+        page_count = page_count
+            .checked_add(1)
+            .ok_or_else(|| ArtifactError::new("preview page count overflow"))?;
+        if page_count > PREVIEW_MAX_PAGES {
+            return Err(ArtifactError::new(
+                "preview exceeds 100-page admission limit",
+            ));
+        }
+        let pixels = preview_pixel_extent(size.width)?
+            .checked_mul(preview_pixel_extent(size.height)?)
+            .ok_or_else(|| ArtifactError::new("preview page pixel count overflow"))?;
+        if pixels > PREVIEW_MAX_PAGE_PIXELS {
+            return Err(ArtifactError::new(
+                "preview exceeds per-page pixel admission limit",
+            ));
+        }
+        total_pixels = total_pixels
+            .checked_add(pixels)
+            .ok_or_else(|| ArtifactError::new("preview total pixel count overflow"))?;
+        if total_pixels > PREVIEW_MAX_TOTAL_PIXELS {
+            return Err(ArtifactError::new(
+                "preview exceeds total pixel admission limit",
+            ));
+        }
+        reserved_bytes = pixels
+            .checked_mul(PREVIEW_RESERVED_BYTES_PER_PIXEL)
+            .and_then(|bytes| bytes.checked_add(PREVIEW_RESERVED_BYTES_PER_PAGE))
+            .and_then(|bytes| reserved_bytes.checked_add(bytes))
+            .ok_or_else(|| ArtifactError::new("preview output reservation overflow"))?;
+    }
+    if reserved_bytes > PREVIEW_MAX_OUTPUT_BYTES {
+        return Err(ArtifactError::new(
+            "preview exceeds encoded-output reservation limit",
+        ));
+    }
+    Ok(())
+}
+
+fn check_preview_output_budget(
+    lengths: impl IntoIterator<Item = u64>,
+) -> Result<(), ArtifactError> {
+    let mut total = 0_u64;
+    for length in lengths {
+        total = total
+            .checked_add(length)
+            .ok_or_else(|| ArtifactError::new("preview encoded-output byte count overflow"))?;
+        if total > PREVIEW_MAX_OUTPUT_BYTES {
+            return Err(ArtifactError::new(
+                "preview exceeds actual encoded-output byte limit",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn decode_pdf_adapter_input(
@@ -1701,6 +1800,62 @@ mod tests {
         encoded.bytes = serde_json::to_vec(public).unwrap();
         encoded.bytes.push(b'\n');
         encoded.sha256 = content_address(&encoded.bytes);
+    }
+
+    #[test]
+    fn preview_admission_uses_checked_integer_ceiling_without_raster_allocations() {
+        assert_eq!(preview_pixel_extent(1).unwrap(), 1);
+        assert_eq!(preview_pixel_extent(60).unwrap(), 1);
+        assert_eq!(preview_pixel_extent(61).unwrap(), 2);
+        for extent in [-1, 0, i32::MAX] {
+            assert!(preview_pixel_extent(extent).is_err());
+        }
+        let tiny = PublicSize {
+            width: 60,
+            height: 60,
+        };
+        assert!(check_preview_geometry_budget(std::iter::repeat_n(tiny, 100)).is_ok());
+        assert!(
+            check_preview_geometry_budget(std::iter::repeat_n(tiny, 101))
+                .unwrap_err()
+                .to_string()
+                .contains("100-page")
+        );
+        let maximum = PublicSize {
+            width: 120_000,
+            height: 120_000,
+        };
+        assert!(check_preview_geometry_budget([maximum]).is_ok());
+        let over_page = PublicSize {
+            width: 120_001,
+            ..maximum
+        };
+        assert!(check_preview_geometry_budget([over_page])
+            .unwrap_err()
+            .to_string()
+            .contains("per-page pixel"));
+        assert!(
+            check_preview_geometry_budget(std::iter::repeat_n(maximum, 26))
+                .unwrap_err()
+                .to_string()
+                .contains("total pixel")
+        );
+        assert!(
+            check_preview_geometry_budget(std::iter::repeat_n(maximum, 4))
+                .unwrap_err()
+                .to_string()
+                .contains("encoded-output reservation")
+        );
+    }
+
+    #[test]
+    fn preview_actual_output_bytes_have_an_independent_aggregate_limit() {
+        assert!(check_preview_output_budget([PREVIEW_MAX_OUTPUT_BYTES]).is_ok());
+        assert!(check_preview_output_budget([PREVIEW_MAX_OUTPUT_BYTES, 1])
+            .unwrap_err()
+            .to_string()
+            .contains("actual encoded-output byte limit"));
+        assert!(check_preview_output_budget([u64::MAX]).is_err());
     }
 
     #[test]
