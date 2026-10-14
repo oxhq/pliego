@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
-require dirname(__DIR__).'/vendor/autoload.php';
+$autoload = getenv('PLIEGO_TEST_AUTOLOAD');
+require is_string($autoload) && $autoload !== ''
+    ? $autoload
+    : dirname(__DIR__).'/vendor/autoload.php';
 
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
@@ -26,6 +29,7 @@ use Pliego\Laravel\StoredDocument;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\Exception\RenderFailedException;
 use Pliego\Php\RenderOptions;
+use Pliego\Php\RenderResult;
 
 final class StorageTestApplication extends Container
 {
@@ -250,6 +254,58 @@ Facade::setFacadeApplication($app);
 
 $factory = storageDocumentFactory($root, $filesystems, 'local');
 Storage::fake('archive');
+
+// Explicit result delivery must not consult the now-mutated request or render again.
+$pending = $factory->view('invoice', ['number' => 46]);
+$reviewed = $pending->render();
+$reviewedBytes = $reviewed->bytes();
+$jobsBefore = glob("{$root}/jobs/*");
+$pending->pageSize('invalid-after-review')->asset('missing.css', "{$root}/missing.css");
+$reused = $pending->storeResult($reviewed, 'invoices/reviewed.pdf', 'archive');
+storageExpect($reused->renderResult === $reviewed, 'storage replaced the reviewed result');
+storageExpect(glob("{$root}/jobs/*") === $jobsBefore, 'result delivery created another render job');
+storageExpect(Storage::disk('archive')->get($reused->path) === $reviewedBytes, 'result delivery changed reviewed bytes');
+
+// Same-length changes must fail before a storage write, retaining the original evidence.
+file_put_contents($reviewed->pdfPath, str_replace('PDF', 'BAD', $reviewedBytes));
+try {
+    $pending->storeResult($reviewed, 'invoices/tampered.pdf', 'archive');
+    throw new RuntimeException('tampered reviewed PDF was stored');
+} catch (DocumentStorageException $error) {
+    storageExpect($error->renderResult === $reviewed, 'integrity failure lost the reviewed result');
+    storageExpect($error->getPrevious()?->getMessage() === 'rendered PDF does not match its delivery descriptor', 'integrity failure lost its cause');
+    storageExpect(! Storage::disk('archive')->exists('invoices/tampered.pdf'), 'integrity failure wrote storage');
+}
+file_put_contents($reviewed->pdfPath, $reviewedBytes);
+
+foreach ([$reviewedBytes.'extra', substr($reviewedBytes, 0, -1)] as $wrongSize) {
+    file_put_contents($reviewed->pdfPath, $wrongSize);
+    try {
+        $reviewed->verifiedPdfStream();
+        throw new RuntimeException('wrong-sized PDF produced a verified stream');
+    } catch (RuntimeException $error) {
+        storageExpect($error->getMessage() === 'rendered PDF does not match its delivery descriptor', 'wrong-sized PDF lost integrity failure');
+    }
+}
+file_put_contents($reviewed->pdfPath, $reviewedBytes);
+
+$legacy = new RenderResult($reviewed->pdfPath, $reviewed->artifactsPath, $reviewed->inputBundlePath, []);
+storageExpect($legacy->bytes() === $reviewedBytes, 'legacy bytes access changed');
+try {
+    $pending->storeResult($legacy, 'invoices/unbound.pdf', 'archive');
+    throw new RuntimeException('descriptor-free result was stored as verified');
+} catch (DocumentStorageException $error) {
+    storageExpect($error->renderResult === $legacy, 'unbound result failure lost its evidence');
+    storageExpect($error->getPrevious()?->getMessage() === 'verified PDF delivery requires an API 2 PDF descriptor', 'unbound result did not fail closed');
+    storageExpect(! Storage::disk('archive')->exists('invoices/unbound.pdf'), 'unbound result wrote storage');
+}
+
+// The verified snapshot survives later replacement of the retained source.
+$snapshot = $reviewed->verifiedPdfStream();
+file_put_contents($reviewed->pdfPath, 'changed-after-verification');
+storageExpect(stream_get_contents($snapshot) === $reviewedBytes, 'verified snapshot followed source mutation');
+fclose($snapshot);
+file_put_contents($reviewed->pdfPath, $reviewedBytes);
 
 $memoryBefore = memory_get_usage(true);
 memory_reset_peak_usage();

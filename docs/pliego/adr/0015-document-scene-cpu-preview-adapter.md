@@ -35,7 +35,9 @@ extents are rounded up to whole pixels; there is no DPI, device-scale, zoom, or 
 conversion. This mapping is useful for inspecting structure and repeatability, not for asserting
 print dimensions.
 
-Text is painted in opaque black. The adapter sends each recorded glyph ID and position directly to
+Text is painted with the scene operation's retained RGBA color. Synthetic-bold text with partial
+alpha uses a grouped opacity layer so fill and stroke do not independently compound opacity.
+The adapter sends each recorded glyph ID and position directly to
 `vello_cpu`; it does not shape the operation's text again and does not recalculate advances. A link
 operation is non-painting metadata and therefore emits no pixels.
 
@@ -64,7 +66,7 @@ geometry, out-of-range values, and PNG encoding failures likewise remain typed e
 
 ### Deliberate limits
 
-Text color and richer box paint semantics remain unavailable until represented in the scene. DPI
+Richer box paint semantics remain unavailable until represented in the scene. DPI
 and physical-output scaling require a separate contract rather than changing the one-to-one mapping
 implicitly. JPEG, GIF, WebP, SVG, normalized variable-font behavior, and visual parity with
 Servo/WebRender or the PDF backend are outside this adapter. The structural PNG is not an exact PDF
@@ -76,8 +78,9 @@ preview.
   without DOM, layout, compositor, or GPU state.
 - The preview exercises the canonical scene boundary directly, so a successful render cannot hide a
   second layout or shaping pass.
-- Text previews are deliberately monochrome and one-to-one in scene units and pixels;
-  retained vector paths preserve their explicit fill and stroke colors.
+- Text previews preserve retained operation RGBA and remain one-to-one in scene units and pixels;
+  retained vector paths preserve their explicit fill and stroke colors. This is not a claim of
+  arbitrary CSS compositing or PDF pixel parity.
 - Content-addressed PNG resources paint into their retained image bounds without DOM or layout
   access.
 - Unsupported content stops preview generation with a specific error instead of disappearing from
@@ -86,6 +89,12 @@ preview.
   corresponding tests; it must not be presented as parity by default.
 
 ## References
+
+Implementation clarification, 2026-10-14: the original monochrome wording predates the current
+color and synthetic-bold raster code. The API 2 private preview adapter now reuses the PDF
+adapter's strict public-scene-v2 decoder and resource closure. It does not yet publish previews
+through the frozen API 2 delivery tuple, and its native runtime and differential parity gates
+remain open. This clarification does not widen the accepted public runtime contract.
 
 - Implementation commit `038d50b32605d8d5b77895093b8faa592f54e6bd`
   (`feat(pliego): rasterize positioned scene glyphs`)

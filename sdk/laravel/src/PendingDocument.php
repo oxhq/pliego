@@ -146,29 +146,30 @@ final class PendingDocument
         ?string $disk = null,
         array $options = [],
     ): StoredDocument {
-        if ($path === '' || str_contains($path, "\0")) {
-            throw new InvalidArgumentException('PDF storage path is invalid');
-        }
-        $disk ??= $this->defaultStorageDisk;
-        if ($disk === null) {
-            throw new InvalidArgumentException('PDF storage disk is not configured');
-        }
-        if ($disk === '' || str_contains($disk, "\0")) {
-            throw new InvalidArgumentException('PDF storage disk is invalid');
-        }
+        $disk = $this->storageDisk($path, $disk);
 
-        $result = $this->render();
+        return $this->storeResult($this->render(), $path, $disk, $options);
+    }
+
+    /**
+     * Store an already rendered result without consulting or rendering this request.
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public function storeResult(
+        RenderResult $result,
+        string $path,
+        ?string $disk = null,
+        array $options = [],
+    ): StoredDocument {
+        $disk = $this->storageDisk($path, $disk);
 
         try {
             if ($this->filesystems === null) {
                 throw new RuntimeException('Laravel filesystem storage is not available');
             }
 
-            $stream = @fopen($result->pdfPath, 'rb');
-            if (! is_resource($stream)) {
-                throw new RuntimeException("cannot open rendered PDF {$result->pdfPath}");
-            }
-
+            $stream = $result->verifiedPdfStream();
             try {
                 if (! $this->filesystems->disk($disk)->writeStream($path, $stream, $options)) {
                     throw new RuntimeException('filesystem write returned false');
@@ -183,5 +184,21 @@ final class PendingDocument
         }
 
         return new StoredDocument($disk, $path, $result);
+    }
+
+    private function storageDisk(string $path, ?string $disk): string
+    {
+        if ($path === '' || str_contains($path, "\0")) {
+            throw new InvalidArgumentException('PDF storage path is invalid');
+        }
+        $disk ??= $this->defaultStorageDisk;
+        if ($disk === null) {
+            throw new InvalidArgumentException('PDF storage disk is not configured');
+        }
+        if ($disk === '' || str_contains($disk, "\0")) {
+            throw new InvalidArgumentException('PDF storage disk is invalid');
+        }
+
+        return $disk;
     }
 }

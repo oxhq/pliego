@@ -69,10 +69,26 @@ $stored->path;         // invoices/42.pdf
 $stored->renderResult; // retained Pliego render and diagnostic paths
 ```
 
-`store()` renders once and passes an open PDF stream to the selected Laravel
+`store()` renders once and passes a verified PDF snapshot stream to the selected Laravel
 filesystem disk. Omitting `disk` uses the application's configured default disk.
 The render job is retained under the normal success/failure retention policy; it
 is not deleted after the durable write.
+
+To store a result you already rendered, use `storeResult()`:
+
+```php
+$document = Document::view('invoice', ['rows' => $rows]);
+$result = $document->render();
+$stored = $document->storeResult($result, 'invoices/42.pdf', 'private');
+```
+
+`storeResult()` verifies the PDF snapshot against the result's API 2 hash and byte
+length, then writes that same snapshot without rendering again. Changes to the
+request builder do not change this result. An altered, missing or pruned PDF fails
+before storage; descriptor-free API 1 results are unsupported by this method.
+Large snapshots spill to temporary disk. Filesystem failures retain the result in
+`DocumentStorageException`. This does not add a preview or a result-bound HTTP
+download: `download()` still performs its own render.
 
 Retrieve or download the document through the same Laravel disk:
 

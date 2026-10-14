@@ -43,6 +43,13 @@ $result = $engine->render(
 file_put_contents('/srv/my-app/storage/invoice.pdf', $result->bytes());
 ```
 
+For a verified stream of an existing API 2 result, call
+`$result->verifiedPdfStream()`. It snapshots the retained PDF, checks that snapshot
+against the result's hash and byte length, and rewinds it for delivery. Close the
+returned stream when finished. Large snapshots spill to temporary disk; missing,
+changed or descriptor-free results fail. `bytes()` retains its existing direct
+file-read behavior and does not revalidate a retained file after rendering.
+
 The client negotiates only Pliego's profile-null API 2 tuple. It requests no semantic or
 accessibility conformance profile and makes no PDF/UA claim. API 2 always denies live network access
 and host-font discovery. Fetch remote resources before the render, stage them as local files, and

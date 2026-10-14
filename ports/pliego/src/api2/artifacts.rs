@@ -18,6 +18,7 @@ use pliego::capture::{
     CapturedPageStyleSource, CapturedRectAppUnits, SceneCapture,
 };
 use pliego::pdf::{PdfFontResource, PdfFontVariation, render_document_pdf};
+use pliego::raster::{RasterFontResource, render_pages_png_with_images};
 use pliego::{
     Color, DocumentScene, FillRule, Glyph, Operation, OperationMeta, Page, Rect, Size, Utf8Range,
 };
@@ -456,6 +457,55 @@ pub(crate) fn render_profile_null_pdf(
         },
     )
     .map_err(|error| ArtifactError::new(format!("canonical scene PDF rendering failed: {error}")))
+}
+
+/// Produce structural native PNG pages from the same strict public v2 bytes and resource
+/// closure as PDF. This does not re-enter capture, layout, or text shaping. ADR 0015's
+/// one-CSS-pixel mapping and structural-preview limitations still apply; this is not a
+/// claim of PDF pixel parity and is deliberately not part of API 2 delivery yet.
+pub(crate) fn render_profile_null_preview(
+    encoded: &EncodedProfileNullScene,
+) -> Result<Vec<Vec<u8>>, ArtifactError> {
+    let input = decode_pdf_adapter_input(encoded)?;
+    // Reject unsupported content before rendering any page. Never substitute the default
+    // instance for retained variation coordinates or silently omit a non-PNG image.
+    for binding in input.fonts.values() {
+        if !binding.variations.is_empty() {
+            return Err(ArtifactError::new(
+                "canonical scene preview does not support nonempty font variations",
+            ));
+        }
+    }
+    for resource in encoded.resources.values() {
+        if resource.media_type != FONT_MEDIA_TYPE && resource.media_type != "image/png" {
+            return Err(ArtifactError::new(format!(
+                "canonical scene preview requires PNG images, found {}",
+                resource.media_type
+            )));
+        }
+    }
+    render_pages_png_with_images(
+        &input.scene,
+        |identity| {
+            let binding = input.fonts.get(identity)?;
+            let resource = encoded.resources.get(&binding.resource)?;
+            Some(RasterFontResource {
+                bytes: &resource.bytes,
+                face_index: binding.face_index,
+                variations: &[],
+                synthetic_bold: binding.synthetic_bold,
+            })
+        },
+        |resource| {
+            encoded
+                .resources
+                .get(resource)
+                .map(|entry| entry.bytes.as_slice())
+        },
+    )
+    .map_err(|error| {
+        ArtifactError::new(format!("canonical scene preview rendering failed: {error}"))
+    })
 }
 
 fn decode_pdf_adapter_input(
@@ -1645,6 +1695,140 @@ mod tests {
         capture.font_instances[0].synthetic_bold = false;
         let request: Value = serde_json::from_slice(REQUEST).unwrap();
         encode_profile_null_scene(&request, &capture, |_| None).unwrap()
+    }
+
+    fn replace_public_scene(encoded: &mut EncodedProfileNullScene, public: &PublicDocumentScene) {
+        encoded.bytes = serde_json::to_vec(public).unwrap();
+        encoded.bytes.push(b'\n');
+        encoded.sha256 = content_address(&encoded.bytes);
+    }
+
+    #[test]
+    fn preview_adapter_renders_all_canonical_pages_repeatably() {
+        let mut encoded = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        let mut second = public.pages[0].clone();
+        second.number = 2;
+        public.pages.push(second);
+        replace_public_scene(&mut encoded, &public);
+        let retained = encoded.clone();
+        let pages = render_profile_null_preview(&encoded).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert!(pages[0].starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(pages[0], pages[1]);
+        assert_eq!(pages, render_profile_null_preview(&encoded).unwrap());
+        assert_eq!(encoded, retained);
+
+        // The adapter must preserve the exact font binding, including synthetic bold.
+        let PublicOperation::Text { font, .. } = &mut public.pages[0].operations[0] else {
+            unreachable!();
+        };
+        font.synthetic_bold = true;
+        replace_public_scene(&mut encoded, &public);
+        let bold = render_profile_null_preview(&encoded).unwrap();
+        assert_ne!(bold[0], pages[0]);
+        assert_eq!(bold[1], pages[1]);
+    }
+
+    #[test]
+    fn preview_adapter_rejects_tampering_and_noncanonical_bytes() {
+        let encoded = renderable_encoded_scene();
+        let mut changed = encoded.clone();
+        changed.bytes.push(b' ');
+        assert!(
+            render_profile_null_preview(&changed)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match retained bytes")
+        );
+        changed.sha256 = content_address(&changed.bytes);
+        assert!(
+            render_profile_null_preview(&changed)
+                .unwrap_err()
+                .to_string()
+                .contains("not the strict DocumentScene v2 encoding")
+        );
+        let mut forged = encoded.clone();
+        forged
+            .resources
+            .get_mut(IMAGE_RESOURCE)
+            .unwrap()
+            .bytes
+            .push(0);
+        assert!(
+            render_profile_null_preview(&forged)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match retained bytes")
+        );
+        let mut missing = encoded.clone();
+        missing.resources.remove(IMAGE_RESOURCE);
+        assert!(render_profile_null_preview(&missing).is_err());
+        let mut extra = encoded;
+        let bytes = b"extra";
+        extra.resources.insert(
+            content_address(bytes),
+            EncodedResource {
+                media_type: FONT_MEDIA_TYPE,
+                bytes: bytes.to_vec(),
+            },
+        );
+        assert!(
+            render_profile_null_preview(&extra)
+                .unwrap_err()
+                .to_string()
+                .contains("contains unreferenced resource")
+        );
+    }
+
+    #[test]
+    fn preview_adapter_rejects_variations_and_non_png_images_before_painting() {
+        let mut varied = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&varied.bytes).unwrap();
+        let PublicOperation::Text { font, .. } = &mut public.pages[0].operations[0] else {
+            unreachable!();
+        };
+        font.variations.push(PublicFontVariation {
+            tag: u32::from_be_bytes(*b"wght"),
+            value_f32_bits: 400.0_f32.to_bits(),
+        });
+        replace_public_scene(&mut varied, &public);
+        assert!(
+            render_profile_null_preview(&varied)
+                .unwrap_err()
+                .to_string()
+                .contains("does not support nonempty font variations")
+        );
+
+        let mut jpeg = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&jpeg.bytes).unwrap();
+        let bytes = b"\xff\xd8\xffjpeg";
+        let identity = content_address(bytes);
+        let PublicOperation::Image {
+            resource,
+            media_type,
+            ..
+        } = &mut public.pages[0].operations[2]
+        else {
+            unreachable!();
+        };
+        *resource = identity.clone();
+        *media_type = PublicImageMediaType::Jpeg;
+        jpeg.resources.remove(IMAGE_RESOURCE);
+        jpeg.resources.insert(
+            identity,
+            EncodedResource {
+                media_type: "image/jpeg",
+                bytes: bytes.to_vec(),
+            },
+        );
+        replace_public_scene(&mut jpeg, &public);
+        assert!(
+            render_profile_null_preview(&jpeg)
+                .unwrap_err()
+                .to_string()
+                .contains("requires PNG images, found image/jpeg")
+        );
     }
 
     #[test]
