@@ -10,9 +10,10 @@ use Pliego\Php\JobRetention;
 use Pliego\Php\RenderOptions;
 use Pliego\Php\RenderResult;
 
-require dirname(__DIR__).'/vendor/autoload.php';
+$autoload = getenv('PLIEGO_TEST_AUTOLOAD');
+require is_string($autoload) && $autoload !== '' ? $autoload : dirname(__DIR__).'/vendor/autoload.php';
 
-// Usage: php production_deadline_test.php /path/to/native/pliego /fresh/proof-directory [1|2]
+// Usage: PLIEGO_TEST_AUTOLOAD=/consumer/vendor/autoload.php php production_deadline_test.php /path/to/native/pliego /fresh/proof-directory [1|2]
 // The optional caller timeout selects engine budgets 999ms or 1500ms, respectively.
 // Run under an independent, bounded process watchdog. This script deliberately
 // exercises a synchronous infinite JS turn, not a fake binary or a sleep wrapper.
@@ -20,7 +21,7 @@ require dirname(__DIR__).'/vendor/autoload.php';
 
 function deadlineExpect(bool $condition, string $message): void
 {
-    if (!$condition) {
+    if (! $condition) {
         throw new RuntimeException($message);
     }
 }
@@ -105,7 +106,7 @@ deadlineExpect(is_string($magic) && (
     str_starts_with($magic, 'MZ') || $magic === "\x7fELF"
     || in_array($magic, ["\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe", "\xbe\xba\xfe\xca"], true)
 ), 'the executable must be native, not a script or command wrapper');
-deadlineExpect($requestedRoot !== '' && !file_exists($requestedRoot) && !is_link($requestedRoot), 'proof directory must not already exist');
+deadlineExpect($requestedRoot !== '' && ! file_exists($requestedRoot) && ! is_link($requestedRoot), 'proof directory must not already exist');
 deadlineExpect(is_dir(dirname($requestedRoot)) && mkdir($requestedRoot, 0700), 'proof parent must exist and directory creation must succeed');
 $root = realpath($requestedRoot);
 deadlineExpect(is_string($root), 'cannot resolve new proof directory');
@@ -188,10 +189,10 @@ try {
         'retention_status' => is_string($jobPath) ? deadlineStatus($jobPath) : null,
         'caller_deadline_observed' => $failure instanceof TransportException && $failure->getMessage() === "Pliego render-api2 exceeded {$callerSeconds} seconds",
         'bounded_failure_observed' => $failure !== null && $elapsed < $maximumElapsedSeconds,
-        'public_pdf_absent' => !file_exists("{$root}/public/timeout.pdf"),
-        'storage_record_absent' => !file_exists("{$root}/storage-records/timeout.json"),
-        'native_pdf_absent' => is_string($runtimePath) && !file_exists("{$runtimePath}/delivery/document.pdf"),
-        'native_bundle_absent' => is_string($runtimePath) && !file_exists("{$runtimePath}/delivery/bundle.json"),
+        'public_pdf_absent' => ! file_exists("{$root}/public/timeout.pdf"),
+        'storage_record_absent' => ! file_exists("{$root}/storage-records/timeout.json"),
+        'native_pdf_absent' => is_string($runtimePath) && ! file_exists("{$runtimePath}/delivery/document.pdf"),
+        'native_bundle_absent' => is_string($runtimePath) && ! file_exists("{$runtimePath}/delivery/bundle.json"),
         'loop_entry_observation' => 'Console marker is authored; API 2 terminal failure currently exposes no console journal. Normal preflight independently verifies JS executes.',
     ];
     deadlineJson("{$root}/deadline-error.json", $report['deadline']);

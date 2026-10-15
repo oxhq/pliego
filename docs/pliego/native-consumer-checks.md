@@ -77,6 +77,40 @@ database, job root and local disk. It does not prove shared-queue contention,
 crash/retry exactly-once delivery, descendant cancellation, independent
 application adoption, public-package installation or a performance comparison.
 
+### Optional same-worker deadline recovery
+
+Append `--with-deadline` to the queue command, using another fresh proof directory,
+to exercise eight jobs. Each named queue runs valid render, synchronous infinite
+JavaScript, missing resource, then recovery. The default six-job mode and its
+limits remain unchanged.
+
+The deadline case uses a test-local `DocumentFactory` with a two-second SDK caller
+limit and `RenderOptions(hostWallMilliseconds: 1500)`. Its separately bounded
+contract probe has a ten-second limit and must identify the same native executable.
+`PendingDocument` preserves the factory's other `RenderOptions` defaults while its
+four fluent locale, timezone, page-size and margin overrides remain effective.
+This makes existing lower custom budgets usable; it adds no configuration key or
+fluent budget API and does not change production defaults.
+
+The eight-job result must retain four stored/readback successes and four failed
+jobs: two typed resource failures and two caller-deadline transport errors. Each
+deadline store call must fail within six seconds, excluding its separately timed
+probe. All eight durable payloads, UUIDs, inputs and native job paths must remain
+distinct. Both original worker PIDs must continue through their failures to the
+recovery jobs, without retries or success records for failed jobs. Check absence
+of failed-job PDF/bundle and storage publication again after recovery to detect
+late publication.
+
+Run under an independent Windows process-tree watchdog and retain its observations
+alongside the queue report. SDK caller failure, missing output and later recovery do
+not alone establish descendant cleanup. A sampled Windows ancestry observer proves
+only the processes it observed; it can miss short-lived descendants and is not an
+atomic containment guarantee. Linux cgroup evidence does not qualify Windows
+containment. The infinite-loop entry marker is authored input, not an observed
+JavaScript loop-entry journal. This mode is a gate definition; retain actual
+candidate-specific results before claiming it passed, and do not treat its timings
+as optimized-release or performance qualification.
+
 ## Caller deadline
 
 `sdk/php/tests/production_deadline_test.php` uses a real synchronous infinite

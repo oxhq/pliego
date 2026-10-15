@@ -24,13 +24,15 @@ use Pliego\Laravel\DocumentFactory;
 use Pliego\Laravel\PliegoServiceProvider;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\Exception\RenderFailedException;
+use Pliego\Php\Exception\TransportException;
 use Pliego\Php\JobRetention;
+use Pliego\Php\RenderOptions;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
 use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 
-// Usage: PLIEGO_TEST_AUTOLOAD=/consumer/vendor/autoload.php php this.php native-binary fresh-proof-directory
+// Usage: PLIEGO_TEST_AUTOLOAD=/consumer/vendor/autoload.php php this.php native-binary fresh-proof-directory [--with-deadline]
 // No consumer application bootstrap, .env, default database, fake native process,
 // replacement queue or sleep-based completion oracle is used. Run under an outer watchdog.
 // This SQLite IMMEDIATE transaction recipe requires PHP 8.4 or newer in Laravel.
@@ -85,7 +87,8 @@ function queueProofApp(string $root, string $binary): Application
         'filesystems' => ['default' => 'local', 'disks' => ['local' => [
             'driver' => 'local', 'root' => $root.'/storage/app/pdfs', 'throw' => true,
         ]]],
-        // PendingDocument's public API currently fixes the engine budget at 60 s.
+        // The provider defaults to a 60 s engine budget; the explicit deadline
+        // factory below supplies 1500 ms through PendingDocument defaults.
         'pliego' => ['binary' => $binary, 'work_dir' => $root.'/native-jobs', 'timeout_seconds' => 65],
     ]));
     Facade::setFacadeApplication($app);
@@ -107,7 +110,7 @@ final class NativeQueueProofJob implements ShouldQueue
 
     public int $tries = 1;
 
-    public function __construct(public string $case, public bool $reject, public bool $barrier) {}
+    public function __construct(public string $case, public bool $reject, public bool $barrier, public bool $deadline = false) {}
 
     public function handle(DocumentFactory $factory): void
     {
@@ -126,6 +129,19 @@ final class NativeQueueProofJob implements ShouldQueue
             ->asset('proof.woff2', $root.'/proof.woff2');
         $record['store_started_ns'] = hrtime(true);
         try {
+            if ($this->deadline) {
+                // Keep the normal provider-backed factory unchanged; the short
+                // factory must carry its defaults through PendingDocument::store.
+                $engine = new DocumentEngine([$app['config']->get('pliego.binary')], $root.'/native-jobs',
+                    timeoutSeconds: 2, probeTimeoutSeconds: 10);
+                queueProofExpect($engine->contract()->toArray() === queueProofRead($root.'/settings.json')['contract'], 'deadline engine native identity changed');
+                $shortFactory = new DocumentFactory($app['view'], $engine,
+                    new RenderOptions(hostWallMilliseconds: 1500, diagnosticsRetention: 'always'),
+                    $app['filesystem'], 'local');
+                $pending = $shortFactory->view('invoice', ['number' => $this->case, 'reject' => false, 'timeout' => true])
+                    ->asset('proof.woff2', $root.'/proof.woff2');
+                $record['deadline_started_ns'] = hrtime(true);
+            }
             $stored = $pending->store($record['path'], 'local', ['visibility' => 'private']);
             $record['store_finished_ns'] = hrtime(true);
             $result = $stored->renderResult;
@@ -156,6 +172,10 @@ final class NativeQueueProofJob implements ShouldQueue
             if ($error instanceof RenderFailedException) {
                 $record += ['kind' => $error->kind, 'job_path' => $error->jobPath, 'runtime_job_path' => $error->runtimeJobPath];
                 queueProofJson($root.'/cases/'.$this->case.'.native-result.json', $error->result, true);
+            } elseif ($error instanceof TransportException) {
+                $record += ['job_path' => $error->jobPath, 'runtime_job_path' => $error->runtimeJobPath];
+                queueProofExpect(file_put_contents($root.'/cases/'.$this->case.'.stdout', $error->stdout) === strlen($error->stdout), 'cannot retain timeout stdout');
+                queueProofExpect(file_put_contents($root.'/cases/'.$this->case.'.stderr', $error->stderr) === strlen($error->stderr), 'cannot retain timeout stderr');
             }
             throw $error;
         } finally {
@@ -186,13 +206,16 @@ if (($argv[1] ?? '') === '--worker') {
     $command = new WorkCommand($app['queue.worker'], $app['cache.store']);
     $command->setLaravel($app);
     exit($command->run(new ArrayInput(['connection' => 'proof', '--queue' => $lane, '--name' => $lane,
-        '--stop-when-empty' => true, '--max-jobs' => 3, '--max-time' => 90, '--timeout' => 75,
+        '--stop-when-empty' => true, '--max-jobs' => ($settings['with_deadline'] ? 4 : 3), '--max-time' => 90, '--timeout' => 75,
         '--tries' => 1, '--sleep' => 0, '--rest' => 0, '--force' => true, '--json' => true], $command->getDefinition()), new ConsoleOutput));
 }
 
 $binary = isset($argv[1]) ? realpath($argv[1]) : false;
 $requestedRoot = $argv[2] ?? '';
-queueProofExpect(count($argv) === 3 && is_string($binary) && is_file($binary), 'supply native binary and fresh proof directory');
+$withDeadline = ($argv[3] ?? '') === '--with-deadline';
+queueProofExpect((count($argv) === 3 || (count($argv) === 4 && $withDeadline)) && is_string($binary) && is_file($binary), 'supply native binary and fresh proof directory, optionally --with-deadline');
+$kinds = $withDeadline ? ['valid', 'timeout', 'missing', 'recovery'] : ['valid', 'missing', 'recovery'];
+$jobCount = count($kinds) * 2;
 $magic = file_get_contents($binary, false, null, 0, 4);
 queueProofExpect(is_string($magic) && (str_starts_with($magic, 'MZ') || $magic === "\x7fELF"
     || in_array($magic, ["\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe", "\xbe\xba\xfe\xca"], true)), 'binary must be native');
@@ -201,11 +224,14 @@ queueProofExpect(is_dir(dirname($requestedRoot)) && mkdir($requestedRoot, 0700),
 $root = realpath($requestedRoot);
 queueProofExpect(is_string($root), 'cannot resolve proof root');
 $report = ['schema' => 'pliego.laravel-native-queue-proof.v1', 'outcome' => 'running', 'php' => PHP_VERSION,
+    'mode' => $withDeadline ? 'with-caller-deadline' : 'resource-failure-recovery',
     'framework' => Application::VERSION, 'os' => PHP_OS_FAMILY, 'binary' => $binary,
     'binary_sha256' => 'sha256:'.hash_file('sha256', $binary), 'test_sha256' => hash_file('sha256', __FILE__),
     'limits' => ['engine_host_wall_seconds' => 60, 'sdk_seconds' => 65, 'worker_job_seconds' => 75,
-        'retry_after_seconds' => 120, 'worker_max_time_seconds' => 90, 'worker_max_jobs' => 3, 'parent_process_seconds' => 100],
+        'retry_after_seconds' => 120, 'worker_max_time_seconds' => 90, 'worker_max_jobs' => count($kinds), 'parent_process_seconds' => 100,
+        'deadline_case' => $withDeadline ? ['engine_host_wall_ms' => 1500, 'caller_seconds' => 2, 'probe_seconds' => 10, 'asserted_elapsed_upper_seconds' => 6] : null],
     'boundary' => 'Real SQLite database queue serialization, two standard Laravel worker processes, concurrent real API 2 store calls, typed native failure and recovery. Two named queues, shared database/native job root/local storage. Not shared-queue contention, crash/retry exactly-once, descendant cancellation, external app adoption, public-package installation or performance comparison. Windows lacks pcntl job alarms; SDK and parent process limits remain active.',
+    'deadline_fixture' => $withDeadline ? 'Each persistent worker additionally calls PendingDocument::store through a job-local DocumentFactory with short engine/defaults and conditional real Blade synchronous infinite JavaScript, then handles resource failure and recovery. Console entry is authored but no loop-entry journal is claimed; elapsed caller store time excludes the separately bounded contract probe.' : null,
     'sqlite_recipe' => ['minimum_php' => '8.4', 'transaction_mode' => 'IMMEDIATE', 'journal_mode' => 'WAL', 'synchronous' => 'FULL', 'busy_timeout_ms' => 15000],
     'cases' => [], 'workers' => []];
 $processes = [];
@@ -218,7 +244,8 @@ try {
     $font = dirname((new ReflectionClass(DocumentEngine::class))->getFileName(), 2).'/resources/HasubiMono-Regular.woff2';
     queueProofExpect(copy($font, $root.'/proof.woff2'), 'cannot copy supplied font');
     $template = '<!doctype html><meta charset="utf-8"><style>@font-face{font-family:Proof;src:url("proof.woff2") format("woff2")}body{font:12px Proof;margin:0}</style>'
-        .'<p>PLIEGO QUEUE {{ $number }}</p>@if($reject)<img src="missing.png" width="20" height="20">@endif';
+        .'<p>PLIEGO QUEUE {{ $number }}</p>@if($reject)<img src="missing.png" width="20" height="20">@endif'
+        ."\n".'@if($timeout ?? false)<script>console.info("PLIEGO_QUEUE_INFINITE_LOOP_ENTERED"); while (true) {}</script>@endif';
     queueProofExpect(file_put_contents($root.'/resources/views/invoice.blade.php', $template) === strlen($template), 'cannot create Blade input');
     $app = queueProofApp($root, $binary);
     $db = $app['db']->connection();
@@ -233,14 +260,14 @@ try {
         $path = (new ReflectionClass($class))->getFileName();
         $report['sources'][$class] = ['path' => $path, 'sha256' => hash_file('sha256', $path)];
     }
-    queueProofJson($root.'/settings.json', ['binary' => $binary, 'contract' => $contract], true);
+    queueProofJson($root.'/settings.json', ['binary' => $binary, 'contract' => $contract, 'with_deadline' => $withDeadline], true);
     foreach (['lane-a', 'lane-b'] as $lane) {
-        foreach (['valid', 'missing', 'recovery'] as $kind) {
-            $app['queue']->connection('proof')->push(new NativeQueueProofJob($lane.'-'.$kind, $kind === 'missing', $kind === 'valid'), '', $lane);
+        foreach ($kinds as $kind) {
+            $app['queue']->connection('proof')->push(new NativeQueueProofJob($lane.'-'.$kind, $kind === 'missing', $kind === 'valid', $kind === 'timeout'), '', $lane);
         }
     }
     $queued = array_map(static fn ($row) => (array) $row, $db->table('jobs')->orderBy('id')->get()->all());
-    queueProofExpect(count($queued) === 6 && $db->table('success_records')->count() === 0, 'jobs did not persist before workers started');
+    queueProofExpect(count($queued) === $jobCount && $db->table('success_records')->count() === 0, 'jobs did not persist before workers started');
     $expected = [];
     foreach ($queued as $row) {
         $payload = json_decode($row['payload'], true, flags: JSON_THROW_ON_ERROR);
@@ -252,7 +279,7 @@ try {
     }
     queueProofJson($root.'/queued-before-workers.json', $queued, true);
     $db->disconnect();
-    queueProofExpect($db->table('jobs')->count() === 6, 'queue did not survive database reconnection');
+    queueProofExpect($db->table('jobs')->count() === $jobCount, 'queue did not survive database reconnection');
     $inputs = [];
     foreach (['lane-a', 'lane-b'] as $lane) {
         $inputs[$lane] = new InputStream;
@@ -292,8 +319,8 @@ try {
         'failed' => $db->table('failed_jobs')->count(), 'stored' => $db->table('success_records')->count()];
     queueProofJson($root.'/failed-jobs.json', array_map(static fn ($row) => (array) $row, $db->table('failed_jobs')->get()->all()), true);
     queueProofJson($root.'/success-records.json', array_map(static fn ($row) => (array) $row, $db->table('success_records')->get()->all()), true);
-    queueProofExpect($report['counts'] === ['queued' => 6, 'pending' => 0, 'failed' => 2, 'stored' => 4], 'queue outcome denominator mismatch');
-    $nativePaths = $uuids = $inputHashes = [];
+    queueProofExpect($report['counts'] === ['queued' => $jobCount, 'pending' => 0, 'failed' => $jobCount - 4, 'stored' => 4], 'queue outcome denominator mismatch');
+    $nativePaths = $uuids = $inputHashes = $outputHashes = [];
     $processing = $processed = $failed = 0;
     foreach (['lane-a', 'lane-b'] as $lane) {
         $identity = queueProofRead($root.'/'.$lane.'.identity.json');
@@ -305,7 +332,7 @@ try {
             $processed += $event['event'] === JobProcessed::class ? 1 : 0;
             $failed += $event['event'] === JobFailed::class ? 1 : 0;
         }
-        foreach (['valid', 'missing', 'recovery'] as $kind) {
+        foreach ($kinds as $kind) {
             $case = $lane.'-'.$kind;
             $record = queueProofRead($root.'/cases/'.$case.'.json');
             $report['cases'][$case] = $record;
@@ -318,9 +345,16 @@ try {
             queueProofExpect(str_contains($html, 'PLIEGO QUEUE '.$case), 'queued input identity mismatch');
             $inputHashes[] = hash('sha256', $html);
             $jobState = trim((string) file_get_contents($record['job_path'].'/'.JobRetention::STATUS_FILE));
-            if ($kind === 'missing') {
-                queueProofExpect($record['outcome'] === 'failed' && $record['exception'] === RenderFailedException::class && $record['kind'] === 'resource'
-                    && $jobState === 'failure', 'missing resource did not produce retained typed failure');
+            if (in_array($kind, ['missing', 'timeout'], true)) {
+                queueProofExpect($record['outcome'] === 'failed' && $jobState === 'failure', 'failed render did not retain failure state');
+                if ($kind === 'missing') {
+                    queueProofExpect($record['exception'] === RenderFailedException::class && $record['kind'] === 'resource', 'missing resource did not produce retained typed failure');
+                } else {
+                    $elapsed = ($record['store_finished_ns'] - $record['deadline_started_ns']) / 1_000_000_000;
+                    queueProofExpect($record['exception'] === TransportException::class && $record['message'] === 'Pliego render-api2 exceeded 2 seconds'
+                        && $elapsed < 6, 'infinite JavaScript did not hit the bounded caller deadline');
+                    $report['cases'][$case]['deadline_elapsed_seconds'] = $elapsed;
+                }
                 queueProofExpect($db->table('failed_jobs')->where('uuid', $record['uuid'])->count() === 1, 'Laravel did not persist failed UUID');
                 queueProofExpect(! is_file($root.'/storage/app/pdfs/'.$record['path'])
                     && ! is_file($record['runtime_job_path'].'/delivery/document.pdf')
@@ -331,14 +365,19 @@ try {
                 $stored = $db->table('success_records')->where('case_name', $case)->first();
                 queueProofExpect($stored !== null && $stored->queue_uuid === $record['uuid'] && $stored->pdf_sha256 === $record['pdf_sha256']
                     && hash_file('sha256', $root.'/storage/app/pdfs/'.$record['path']) === $record['pdf_sha256'], 'success record/readback changed');
+                $outputHashes[] = $record['pdf_sha256'];
             }
         }
         queueProofExpect($report['cases'][$lane.'-recovery']['store_started_ns'] > $report['cases'][$lane.'-missing']['store_finished_ns'], 'recovery did not follow failure on the same worker');
+        if ($withDeadline) {
+            queueProofExpect($report['cases'][$lane.'-missing']['store_started_ns'] > $report['cases'][$lane.'-timeout']['store_finished_ns'], 'resource failure did not follow timeout on the same worker');
+        }
     }
     $report['counts'] += ['dequeued' => $processing, 'processed_events' => $processed, 'failed_events' => $failed];
-    queueProofExpect($processing === 6 && $processed === 4 && $failed === 2, 'Laravel lifecycle event count changed');
-    queueProofExpect(count(array_unique($nativePaths)) === 6 && count(array_unique($uuids)) === 6 && count(array_unique($inputHashes)) === 6, 'native job, UUID or input collision');
-    queueProofExpect(count(glob($root.'/native-jobs/*', GLOB_ONLYDIR)) === 6, 'unexpected native job count');
+    queueProofExpect($processing === $jobCount && $processed === 4 && $failed === $jobCount - 4, 'Laravel lifecycle event count changed');
+    queueProofExpect(count(array_unique($nativePaths)) === $jobCount && count(array_unique($uuids)) === $jobCount && count(array_unique($inputHashes)) === $jobCount, 'native job, UUID or input collision');
+    queueProofExpect(count(array_unique($outputHashes)) === 4, 'distinct successful inputs did not retain distinct PDF output identities');
+    queueProofExpect(count(glob($root.'/native-jobs/*', GLOB_ONLYDIR)) === $jobCount, 'unexpected native job count');
     queueProofExpect(count($app['filesystem']->disk('local')->allFiles()) === 4, 'unexpected stored file count');
     queueProofExpect($report['workers']['lane-a']['pid'] !== $report['workers']['lane-b']['pid'], 'not two worker processes');
     $a = $report['cases']['lane-a-valid'];

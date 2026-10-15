@@ -145,8 +145,9 @@ return response($html)->header('Cache-Control', 'private, no-store');
 ```
 
 Place the route behind application access control. The viewer shows verified native
-pages with navigation, zoom and canonical links; it does not approve them. The
-application records the user's explicit review action separately. Configure
+pages with navigation, zoom and canonical links; it does not approve them. Zoom from
+50% to 200% scales the retained 96-DPI bitmap without higher-resolution replay or
+additional image detail. The application records the user's explicit review action separately. Configure
 `PLIEGO_PREVIEW_WORK_DIR` and `PLIEGO_PREVIEW_TIMEOUT_SECONDS` (default 180 seconds)
 independently of render settings. The application provisions the work directory's
 parent; an absent preview directory is created privately on first preview use.

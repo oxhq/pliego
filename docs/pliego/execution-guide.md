@@ -106,7 +106,8 @@ Laravel's factory and pending document expose `previewResult($result)` for an
 explicit retained generation. Preview runtime/work-directory resolution is lazy
 and independent of mutable builder options. `PreviewViewer::html()` supplies a
 self-contained verified-page viewer with navigation, zoom and canonical links.
-It executes no authored document markup or scripts and performs no approval.
+Zoom from 50% to 200% scales the retained 96-DPI bitmap without higher-resolution
+replay or additional image detail. It executes no authored document markup or scripts and performs no approval.
 Applications own authenticated routes, explicit review actions and persisted records.
 
 `PendingDocument::storeResult()` and `downloadResult()` reuse the selected result
@@ -151,7 +152,7 @@ HTML and PDF/UA are separate denominators.
 | Retained verified storage | `sdk/laravel/tests/production_verified_storage_test.php` uses a retained production generation, real native replay/review and the installed verified-storage API with a local disk. Require unchanged source closure and PDF, exact readback/download, and no new HTML render. This tests reuse and local adapter observation, not a new render or remote durability. |
 | Real replay corruption | Fresh protected job per baseline/control: same-size PDF/scene/font changes, missing resources, manifest/request hash mismatches, unlisted files, preexisting output and noncanonical/oversized requests. Require bounded nonzero rejection, no success frame/new output and unchanged original inputs. Never corrupt or reuse successful evidence roots. |
 | Export fidelity | `ports/pliego/tests/cairo96/accept.py` implements ADR 0020 using the unchanged local comparator in `check_preview_product.py`. Pin reader/settings/comparator, document facts, physical geometry, actual font support and damaged-page controls. Retain the original failed whole-page checks separately. Passing replay or similar-looking pages are insufficient. |
-| Operation/recovery | Follow [native consumer checks](native-consumer-checks.md), including real deadlines/cancellation, storage/queue recovery and selected concurrency. Native input rejection is not process containment or deadline proof. |
+| Operation/recovery | Follow [native consumer checks](native-consumer-checks.md), including real deadlines/cancellation, storage/queue recovery and selected concurrency. The optional eight-job queue mode checks same-worker caller-deadline recovery; the default six-job mode remains separate. Preserve factory `RenderOptions` defaults when applying the four fluent document overrides. Native input rejection is not process containment or deadline proof; Windows observation needs its own retained boundary. |
 | Release | Follow [v0.4.0 qualification](../releases/v0.4.0.md), coordinated packaging and target-specific consumer gates. Local ZIP qualification does not prove public registry discovery, managed installation, upgrade or rollback. |
 
 For the real review gate, set `PLIEGO_TEST_AUTOLOAD` to the consumer's generated

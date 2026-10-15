@@ -73,13 +73,20 @@ final class NativeStorageFaultDisk extends FilesystemAdapter
     {
         $this->lastStream = $resource;
         nativeStorageExpect(is_resource($resource), 'store did not pass an open stream');
-        $metadata = stream_get_meta_data($resource);
         nativeStorageExpect(str_starts_with((string) fread($resource, 5), '%PDF-'), 'fault disk received no PDF');
         nativeStorageExpect(rewind($resource), 'cannot rewind validation stream');
+        // verifiedPdfStream supplies a snapshot; reopening its php://temp URI
+        // creates another empty stream rather than reading this resource.
+        $hash = hash_init('sha256');
+        $sourceBytes = hash_update_stream($hash, $resource);
+        nativeStorageExpect(is_int($sourceBytes) && $sourceBytes >= 5, 'cannot hash supplied PDF stream');
+        $sourceSha256 = hash_final($hash);
+        nativeStorageExpect(rewind($resource), 'cannot rewind hashed validation stream');
         $this->attempts[] = [
             'path' => $path,
             'options' => $options,
-            'source_sha256' => hash_file('sha256', $metadata['uri']),
+            'source_sha256' => $sourceSha256,
+            'source_bytes' => $sourceBytes,
         ];
         if ($this->mode === 'throw') {
             throw new RuntimeException('injected storage write exception');
@@ -226,6 +233,7 @@ try {
                     $fault = $app->make('filesystem')->disk($disk);
                     nativeStorageExpect(count($fault->attempts) === 1 && ! is_resource($fault->lastStream), 'fault attempt count or stream closure mismatch');
                     nativeStorageExpect($fault->attempts[0]['source_sha256'] === $record['pdf_sha256'], 'fault disk received different bytes');
+                    nativeStorageExpect($fault->attempts[0]['source_bytes'] === filesize($error->renderResult->pdfPath), 'fault disk received different byte count');
                     $expectedCause = $case === 'throw' ? 'injected storage write exception' : 'filesystem write returned false';
                     nativeStorageExpect($record['cause'] === $expectedCause, 'wrong injected storage failure');
                     $record['fault_attempts'] = $fault->attempts;

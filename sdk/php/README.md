@@ -86,7 +86,8 @@ $sameResult = $reviewed->result();
 
 `PreviewViewer::html($preview, 'Invoice preview')` creates a self-contained page
 viewer from verified native PNG snapshots, with page navigation, zoom and canonical
-link rectangles. It never executes the document's authored HTML or JavaScript and
+link rectangles. Zoom from 50% to 200% scales the retained 96-DPI bitmap; it does not
+rerender at higher resolution or add image detail. It never executes the document's authored HTML or JavaScript and
 does not approve a generation. Serve it as HTML behind application access control;
 the application owns review actions, persistence, expiry and retention. The embedded
 nonce-based Content Security Policy permits only its controls, styles and data images.
