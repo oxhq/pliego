@@ -476,9 +476,21 @@ fn render_page_png<'font, 'image>(
     context.flush();
     let mut pixmap = Pixmap::new(width, height);
     context.render_to_pixmap(&mut resources, &mut pixmap);
-    pixmap
-        .into_png()
-        .map_err(|error| RasterError::PngEncoding(error.to_string()))
+    encode_srgb_page(pixmap).map_err(|error| RasterError::PngEncoding(error.to_string()))
+}
+
+fn encode_srgb_page(pixmap: Pixmap) -> Result<Vec<u8>, png::EncodingError> {
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, pixmap.width() as u32, pixmap.height() as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+    let mut writer = encoder.write_header()?;
+    let pixels = pixmap.take_unpremultiplied();
+    let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+    writer.write_image_data(&bytes)?;
+    writer.finish()?;
+    Ok(output)
 }
 
 fn load_png(
@@ -503,14 +515,160 @@ fn load_png(
     let charge = image_budget
         .check(width, height, 4)
         .map_err(|error| image_limit_error(resource, error))?;
-    let pixmap =
+    let pixmap = if png_has_icc(index, resource, bytes)? {
+        load_profiled_png(index, resource, bytes, width, height)?
+    } else {
+        // Preserve the established metadata-free decode/quantization path.
         Pixmap::from_png(Cursor::new(bytes)).map_err(|error| RasterError::InvalidImage {
             index,
             resource: resource.into(),
             message: error.to_string(),
-        })?;
+        })?
+    };
     image_budget.commit(charge);
     Ok(Arc::new(pixmap))
+}
+
+// Admission limits, not a claim that every RGB ICC profile is supported.
+const ICC_PROFILE_BYTES: usize = 4 * 1024 * 1024;
+const ICC_CLUT_BYTES: usize = 1024 * 1024;
+const ICC_TRC_ELEMENTS: usize = 65_536;
+
+// PNG decoders may discard malformed ancillary ICC chunks. Independently detect
+// their framed presence so a broken color authority can never become untagged.
+fn png_has_icc(index: usize, resource: &str, bytes: &[u8]) -> Result<bool, RasterError> {
+    let invalid = |message: &str| RasterError::InvalidImage {
+        index,
+        resource: resource.into(),
+        message: message.into(),
+    };
+    let mut found = false;
+    let mut offset = 8_usize;
+    while offset < bytes.len() {
+        let header_end = offset
+            .checked_add(8)
+            .ok_or_else(|| invalid("PNG chunk offset overflow"))?;
+        let header = bytes
+            .get(offset..header_end)
+            .ok_or_else(|| invalid("PNG chunk header is truncated"))?;
+        let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let end = header_end
+            .checked_add(length)
+            .and_then(|end| end.checked_add(4))
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| invalid("PNG chunk body or CRC is truncated"))?;
+        let kind = &header[4..8];
+        if kind == b"iCCP" {
+            if found {
+                return Err(invalid("duplicate PNG ICC profile"));
+            }
+            found = true;
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        offset = end;
+    }
+    Ok(found)
+}
+
+fn load_profiled_png(
+    index: usize,
+    resource: &str,
+    bytes: &[u8],
+    width: u64,
+    height: u64,
+) -> Result<Pixmap, RasterError> {
+    use moxcms::{
+        ColorProfile, DataColorSpace, Layout, ParsingOptions, RenderingIntent, TransformOptions,
+    };
+    let invalid = |message: String| RasterError::InvalidImage {
+        index,
+        resource: resource.into(),
+        message,
+    };
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    // Bounds ancillary decompression too, before the ICC parser sees the data.
+    decoder.set_limits(png::Limits {
+        bytes: 64 * 1024 * 1024,
+    });
+    decoder.set_transformations(png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|e| invalid(e.to_string()))?;
+    let info = reader.info();
+    if info.bit_depth != png::BitDepth::Eight
+        || !matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba)
+    {
+        return Err(invalid(
+            "ICC PNG preview requires RGB/RGBA8 source pixels".into(),
+        ));
+    }
+    let icc = info
+        .icc_profile
+        .as_deref()
+        .ok_or_else(|| invalid("PNG ICC profile is malformed or unavailable".into()))?;
+    if icc.len() > ICC_PROFILE_BYTES {
+        return Err(invalid("PNG ICC profile exceeds 4 MiB admission limit".into()));
+    }
+    let source = ColorProfile::new_from_slice_with_options(
+        icc,
+        ParsingOptions {
+            max_profile_size: ICC_PROFILE_BYTES + 1,
+            max_allowed_clut_size: ICC_CLUT_BYTES,
+            max_allowed_trc_size: ICC_TRC_ELEMENTS,
+        },
+    )
+    .map_err(|e| invalid(format!("invalid or over-budget PNG ICC profile: {e}")))?;
+    if source.color_space != DataColorSpace::Rgb {
+        return Err(invalid("PNG ICC profile must describe RGB pixels".into()));
+    }
+    let transform = source
+        .create_transform_8bit(
+            Layout::Rgba,
+            &ColorProfile::new_srgb(),
+            Layout::Rgba,
+            TransformOptions {
+                rendering_intent: RenderingIntent::RelativeColorimetric,
+                allow_use_cicp_transfer: false,
+                ..TransformOptions::default()
+            },
+        )
+        .map_err(|e| invalid(format!("unsupported PNG ICC transform: {e}")))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| invalid("PNG ICC pixel buffer size overflow".into()))?;
+    let expected = width as usize * height as usize * 4;
+    if size != expected {
+        return Err(invalid("PNG ICC RGBA buffer size mismatch".into()));
+    }
+    let mut straight = vec![0_u8; size];
+    let frame = reader
+        .next_frame(&mut straight)
+        .map_err(|e| invalid(e.to_string()))?;
+    if frame.color_type != png::ColorType::Rgba || frame.buffer_size() != expected {
+        return Err(invalid(
+            "PNG ICC decoder did not produce RGBA8 pixels".into(),
+        ));
+    }
+    let mut pixmap = Pixmap::new(width as u16, height as u16);
+    let target = pixmap.data_as_u8_slice_mut();
+    for (src, dst) in straight
+        .chunks_exact(width as usize * 4)
+        .zip(target.chunks_exact_mut(width as usize * 4))
+    {
+        transform
+            .transform(src, dst)
+            .map_err(|e| invalid(format!("PNG ICC conversion failed: {e}")))?;
+        for (original, pixel) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            // Alpha is coverage, never color-managed. Match Vello's floor
+            // premultiplication exactly, after transforming straight RGB.
+            pixel[3] = original[3];
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u16 * original[3] as u16) / 255) as u8;
+            }
+        }
+    }
+    pixmap.set_may_have_transparency(straight.chunks_exact(4).any(|p| p[3] != 255));
+    Ok(pixmap)
 }
 
 const PAGE_CLIP_TOLERANCE: f64 = 1.0 / 1024.0;

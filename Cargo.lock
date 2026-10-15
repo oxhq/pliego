@@ -6618,6 +6618,8 @@ dependencies = [
  "imagesize",
  "krilla",
  "libc",
+ "moxcms",
+ "png",
  "rand 0.10.2",
  "same-file",
  "serde",

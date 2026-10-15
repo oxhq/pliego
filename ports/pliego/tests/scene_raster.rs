@@ -728,3 +728,205 @@ fn rejects_operations_and_font_instances_without_a_truthful_mapping() {
         Err(RasterError::UnsupportedFontVariations(FONT_ID.into()))
     );
 }
+
+// The WPT fixture is sRGB with red/green colorants exchanged. Expected
+// channel exchanges below are independent of the CMS implementation under test.
+const SWAPPED_ICC: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/wpt/tests/css/css-color/support/swapped.icc"
+));
+
+fn png_with_icc(pixels: &[u8], profile: &[u8]) -> Vec<u8> {
+    attach_icc(rgba8_png(pixels.len() as u32 / 4, 1, pixels), profile)
+}
+
+fn attach_icc(mut png: Vec<u8>, profile: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(profile).unwrap();
+    let mut body = b"profile\0\0".to_vec();
+    body.extend(z.finish().unwrap());
+    let mut chunk = (body.len() as u32).to_be_bytes().to_vec();
+    chunk.extend(b"iCCP");
+    chunk.extend(&body);
+    let mut crc = !0_u32;
+    for byte in &chunk[4..] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+        }
+    }
+    chunk.extend((!crc).to_be_bytes());
+    png.splice(33..33, chunk);
+    png
+}
+
+fn icc_scene(width: usize) -> DocumentScene {
+    DocumentScene::new(Page {
+        size: Size {
+            width: width as f64,
+            height: 1.0,
+        },
+        operations: vec![Operation::Image {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f64,
+                height: 1.0,
+            },
+            resource: "icc".into(),
+            meta: OperationMeta::default(),
+        }],
+    })
+}
+
+#[test]
+fn png_icc_swapped_colorants_convert_before_alpha_and_tag_output_srgb() {
+    let pixels = [153, 0, 0, 255, 32, 128, 224, 128, 255, 0, 0, 0];
+    let source = png_with_icc(&pixels, SWAPPED_ICC);
+    let scene = icc_scene(3);
+    let result = render_first_page_png_with_images(&scene, |_| None, |_| Some(&source)).unwrap();
+    let decoder = png::Decoder::new(Cursor::new(&result));
+    assert_eq!(
+        decoder.read_info().unwrap().info().srgb,
+        Some(png::SrgbRenderingIntent::RelativeColorimetric)
+    );
+    let raster = Pixmap::from_png(Cursor::new(result)).unwrap();
+    let expected: [[u8; 4]; 3] = [[0, 153, 0, 255], [191, 143, 239, 255], [255, 255, 255, 255]];
+    for (actual, expected) in raster.data_as_u8_slice().chunks_exact(4).zip(expected) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!(
+                (i16::from(*a) - i16::from(e)).abs() <= 1,
+                "{actual:?} != {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn png_icc_identity_preserves_unprofiled_pixels_and_shared_resource_cache() {
+    let pixels = [153, 0, 0, 255, 32, 128, 224, 128, 255, 0, 0, 0];
+    let plain = rgba8_png(3, 1, &pixels);
+    let profile = moxcms::ColorProfile::new_srgb().encode().unwrap();
+    let tagged = png_with_icc(&pixels, &profile);
+    let mut scene = icc_scene(3);
+    scene.pages.push(scene.pages[0].clone());
+    let mut calls = 0;
+    let managed = render_pages_png_with_images(
+        &scene,
+        |_| None,
+        |_| {
+            calls += 1;
+            Some(&tagged)
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    let plain = render_first_page_png_with_images(&scene, |_| None, |_| Some(&plain)).unwrap();
+    assert_eq!(managed[0], managed[1]);
+    assert_eq!(
+        Pixmap::from_png(Cursor::new(&managed[0]))
+            .unwrap()
+            .data_as_u8_slice(),
+        Pixmap::from_png(Cursor::new(plain))
+            .unwrap()
+            .data_as_u8_slice()
+    );
+}
+
+#[test]
+fn png_icc_invalid_truncated_over_budget_and_duplicate_profiles_fail_closed() {
+    let pixels = [255, 0, 0, 255];
+    let mut scene = icc_scene(1);
+    scene.pages.push(scene.pages[0].clone());
+    for profile in [b"not ICC".to_vec(), SWAPPED_ICC[..100].to_vec()] {
+        let source = png_with_icc(&pixels, &profile);
+        assert!(matches!(
+            render_pages_png_with_images(&scene, |_| None, |_| Some(&source)),
+            Err(RasterError::InvalidImage { .. })
+        ));
+    }
+    // Padding is legal: prove this is a valid profile under a larger parser
+    // budget, so malformed-profile rejection cannot accidentally satisfy this.
+    let mut oversized = SWAPPED_ICC.to_vec();
+    oversized.resize(4 * 1024 * 1024 + 4, 0);
+    let profile_size = oversized.len() as u32;
+    oversized[..4].copy_from_slice(&profile_size.to_be_bytes());
+    assert!(
+        moxcms::ColorProfile::new_from_slice_with_options(
+            &oversized,
+            moxcms::ParsingOptions {
+                max_profile_size: 8 * 1024 * 1024,
+                ..moxcms::ParsingOptions::default()
+            }
+        )
+        .is_ok()
+    );
+    let oversized = png_with_icc(&pixels, &oversized);
+    assert!(
+        matches!(render_pages_png_with_images(&scene, |_| None, |_| Some(&oversized)),
+        Err(RasterError::InvalidImage { message, .. })
+            if message == "PNG ICC profile exceeds 4 MiB admission limit")
+    );
+    let mut duplicate = png_with_icc(&pixels, SWAPPED_ICC);
+    let length = u32::from_be_bytes(duplicate[33..37].try_into().unwrap()) as usize + 12;
+    let chunk = duplicate[33..33 + length].to_vec();
+    duplicate.splice(33..33, chunk);
+    assert!(matches!(
+        render_pages_png_with_images(&scene, |_| None, |_| Some(&duplicate)),
+        Err(RasterError::InvalidImage { .. })
+    ));
+    let mut truncated = png_with_icc(&pixels, SWAPPED_ICC);
+    truncated.truncate(40);
+    assert!(matches!(
+        render_pages_png_with_images(&scene, |_| None, |_| Some(&truncated)),
+        Err(RasterError::InvalidImage { .. })
+    ));
+    let healthy = rgba8_png(1, 1, &pixels);
+    assert!(render_pages_png_with_images(&scene, |_| None, |_| Some(&healthy)).is_ok());
+}
+
+fn encoded_one_pixel_png(color: png::ColorType, depth: png::BitDepth, pixel: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+    encoder.set_color(color);
+    encoder.set_depth(depth);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(pixel).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn png_icc_rgb8_converts_and_supplies_opaque_alpha() {
+    let source = attach_icc(
+        encoded_one_pixel_png(png::ColorType::Rgb, png::BitDepth::Eight, &[32, 128, 224]),
+        SWAPPED_ICC,
+    );
+    let result =
+        render_first_page_png_with_images(&icc_scene(1), |_| None, |_| Some(&source)).unwrap();
+    let result = Pixmap::from_png(Cursor::new(result)).unwrap();
+    for (actual, expected) in result.data_as_u8_slice().iter().zip([128_u8, 32, 224, 255]) {
+        assert!((i16::from(*actual) - i16::from(expected)).abs() <= 1);
+    }
+    assert_eq!(result.data_as_u8_slice()[3], 255);
+}
+
+#[test]
+fn png_icc_rejects_source_precision_and_color_types_without_supported_conversion() {
+    for (color, depth, pixel) in [
+        (
+            png::ColorType::Rgb,
+            png::BitDepth::Sixteen,
+            vec![0, 32, 0, 128, 0, 224],
+        ),
+        (png::ColorType::Grayscale, png::BitDepth::Eight, vec![128]),
+    ] {
+        let source = attach_icc(encoded_one_pixel_png(color, depth, &pixel), SWAPPED_ICC);
+        assert!(
+            matches!(render_first_page_png_with_images(&icc_scene(1), |_| None,
+            |_| Some(&source)), Err(RasterError::InvalidImage { message, .. })
+            if message == "ICC PNG preview requires RGB/RGBA8 source pixels")
+        );
+    }
+}

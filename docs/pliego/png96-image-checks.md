@@ -21,3 +21,34 @@ runtime DLLs, PNG bodies, profile/tool identities, failed runs and explicit scop
 These are tested static RGBA8 cases with no color-profile/gamma/animation metadata,
 not a general image fidelity promise or release gate. Other PNG variants, codecs,
 arbitrary scaling, transforms and higher DPI remain outside this evidence.
+
+ICC conversion has a separate check in
+`sdk/laravel/tests/production_png_profile_test.php`. Its consistently rebound
+resource closure exercises offline replay without generating another PDF. The
+original PDF remains an immutable reference in that control, not a newly generated
+matching export. Color qualification must additionally compare a real generation's
+native output with independent profile conversion and its frozen PDF. Preserve
+alpha, original resource bytes and the selected rendering policy in these checks;
+an SDK success receipt alone does not prove correct color conversion.
+
+The native ICC path accepts RGB/RGBA 8-bit PNG samples with an RGB profile that
+the bounded CMS parser and transform can handle. It uses the already locked
+`moxcms` dependency to convert straight samples to sRGB with relative-colorimetric
+intent and CICP transfer overrides disabled. Alpha remains coverage and is
+premultiplied only after conversion. Original encoded assets and embedded profiles
+remain unchanged for canonical identity and PDF export. Native page PNGs explicitly
+declare sRGB; this also changes the encoded bytes of otherwise unchanged pages.
+
+The admitted profile is limited to 4 MiB, its CLUT to 1 MiB and its tone-response
+tables to 65,536 elements. PNG decoder temporary/ancillary allocation retains its
+64 MiB limit; the smaller accepted-profile limit is not a claim of 4 MiB total
+decode memory. Existing image dimension, decoded-byte and document budgets still
+apply. Malformed, duplicated, unavailable, over-budget or unsupported profile
+transforms fail instead of silently treating the samples as unprofiled RGB.
+
+Independent checks use ordinary sRGB and the repository's swapped-colorant RGB
+profile, multiple colors, opaque/half-transparent/transparent samples, and the
+original frozen PDF from the same HTML generation. These cases do not establish
+arbitrary ICC profile classes, LUT accuracy, 16-bit/gray/indexed ICC input, HDR,
+other color metadata, or universal PDF-reader parity. Broader support needs its
+own representative reference and resource checks.

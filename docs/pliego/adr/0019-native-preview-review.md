@@ -32,6 +32,14 @@ font face/synthetic-bold identity, operation RGBA, paint order, paths and PNG im
 Nonempty font variations and non-PNG images fail rather than being approximated.
 Links are nonpainting metadata. PNG has no text selection or semantic accessibility.
 
+PNG color conversion must preserve the original resource/profile bytes for PDF
+export and canonical identity. Native preview converts admitted straight color
+samples into sRGB before alpha premultiplication and declares that output color
+space. Invalid profiles must fail explicitly rather than silently falling back to
+unprofiled samples. Supported profile/sample bounds and independent color checks
+are documented with the PNG fixture checks; this does not imply arbitrary ICC,
+HDR or color-format support.
+
 Before allocation, admission checks 100 pages, 4 million pixels per page, 100 million
 total pixels, and a conservative reservation of 5 bytes/pixel plus 64 KiB/page under
 64 MiB. This reservation is policy, not a codec-size guarantee; it makes the effective
