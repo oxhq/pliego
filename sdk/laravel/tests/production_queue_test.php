@@ -88,7 +88,7 @@ function queueProofApp(string $root, string $binary): Application
             'driver' => 'local', 'root' => $root.'/storage/app/pdfs', 'throw' => true,
         ]]],
         // The provider defaults to a 60 s engine budget; the explicit deadline
-        // factory below supplies 1500 ms through PendingDocument defaults.
+        // factory below supplies 999 ms through PendingDocument defaults.
         'pliego' => ['binary' => $binary, 'work_dir' => $root.'/native-jobs', 'timeout_seconds' => 65],
     ]));
     Facade::setFacadeApplication($app);
@@ -133,10 +133,10 @@ final class NativeQueueProofJob implements ShouldQueue
                 // Keep the normal provider-backed factory unchanged; the short
                 // factory must carry its defaults through PendingDocument::store.
                 $engine = new DocumentEngine([$app['config']->get('pliego.binary')], $root.'/native-jobs',
-                    timeoutSeconds: 2, probeTimeoutSeconds: 10);
+                    timeoutSeconds: 1, probeTimeoutSeconds: 10);
                 queueProofExpect($engine->contract()->toArray() === queueProofRead($root.'/settings.json')['contract'], 'deadline engine native identity changed');
                 $shortFactory = new DocumentFactory($app['view'], $engine,
-                    new RenderOptions(hostWallMilliseconds: 1500, diagnosticsRetention: 'always'),
+                    new RenderOptions(hostWallMilliseconds: 999, diagnosticsRetention: 'always'),
                     $app['filesystem'], 'local');
                 $pending = $shortFactory->view('invoice', ['number' => $this->case, 'reject' => false, 'timeout' => true])
                     ->asset('proof.woff2', $root.'/proof.woff2');
@@ -229,7 +229,7 @@ $report = ['schema' => 'pliego.laravel-native-queue-proof.v1', 'outcome' => 'run
     'binary_sha256' => 'sha256:'.hash_file('sha256', $binary), 'test_sha256' => hash_file('sha256', __FILE__),
     'limits' => ['engine_host_wall_seconds' => 60, 'sdk_seconds' => 65, 'worker_job_seconds' => 75,
         'retry_after_seconds' => 120, 'worker_max_time_seconds' => 90, 'worker_max_jobs' => count($kinds), 'parent_process_seconds' => 100,
-        'deadline_case' => $withDeadline ? ['engine_host_wall_ms' => 1500, 'caller_seconds' => 2, 'probe_seconds' => 10, 'asserted_elapsed_upper_seconds' => 6] : null],
+        'deadline_case' => $withDeadline ? ['engine_host_wall_ms' => 999, 'caller_seconds' => 1, 'probe_seconds' => 10, 'asserted_elapsed_upper_seconds' => 6] : null],
     'boundary' => 'Real SQLite database queue serialization, two standard Laravel worker processes, concurrent real API 2 store calls, typed native failure and recovery. Two named queues, shared database/native job root/local storage. Not shared-queue contention, crash/retry exactly-once, descendant cancellation, external app adoption, public-package installation or performance comparison. Windows lacks pcntl job alarms; SDK and parent process limits remain active.',
     'deadline_fixture' => $withDeadline ? 'Each persistent worker additionally calls PendingDocument::store through a job-local DocumentFactory with short engine/defaults and conditional real Blade synchronous infinite JavaScript, then handles resource failure and recovery. Console entry is authored but no loop-entry journal is claimed; elapsed caller store time excludes the separately bounded contract probe.' : null,
     'sqlite_recipe' => ['minimum_php' => '8.4', 'transaction_mode' => 'IMMEDIATE', 'journal_mode' => 'WAL', 'synchronous' => 'FULL', 'busy_timeout_ms' => 15000],
@@ -351,7 +351,7 @@ try {
                     queueProofExpect($record['exception'] === RenderFailedException::class && $record['kind'] === 'resource', 'missing resource did not produce retained typed failure');
                 } else {
                     $elapsed = ($record['store_finished_ns'] - $record['deadline_started_ns']) / 1_000_000_000;
-                    queueProofExpect($record['exception'] === TransportException::class && $record['message'] === 'Pliego render-api2 exceeded 2 seconds'
+                    queueProofExpect($record['exception'] === TransportException::class && $record['message'] === 'Pliego render-api2 exceeded 1 seconds'
                         && $elapsed < 6, 'infinite JavaScript did not hit the bounded caller deadline');
                     $report['cases'][$case]['deadline_elapsed_seconds'] = $elapsed;
                 }

@@ -84,13 +84,20 @@ to exercise eight jobs. Each named queue runs valid render, synchronous infinite
 JavaScript, missing resource, then recovery. The default six-job mode and its
 limits remain unchanged.
 
-The deadline case uses a test-local `DocumentFactory` with a two-second SDK caller
-limit and `RenderOptions(hostWallMilliseconds: 1500)`. Its separately bounded
+The deadline case uses a test-local `DocumentFactory` with a one-second SDK caller
+limit and `RenderOptions(hostWallMilliseconds: 999)`. Its separately bounded
 contract probe has a ten-second limit and must identify the same native executable.
 `PendingDocument` preserves the factory's other `RenderOptions` defaults while its
 four fluent locale, timezone, page-size and margin overrides remain effective.
 This makes existing lower custom budgets usable; it adds no configuration key or
 fluent budget API and does not change production defaults.
+
+The native engine and SDK caller deadlines can race; configured limits alone do not
+prove which one terminated the request. The one-second/999 ms caller check requires
+the exact caller transport error within the six-second bound. If native
+`SETTLEMENT_TIMEOUT` wins first, retain it as separate engine-first bounded-failure
+evidence; it does not satisfy the strict caller-specific assertion or establish a
+passing caller-deadline gate.
 
 The eight-job result must retain four stored/readback successes and four failed
 jobs: two typed resource failures and two caller-deadline transport errors. Each
