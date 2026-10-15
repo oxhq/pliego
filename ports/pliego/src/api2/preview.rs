@@ -14,7 +14,10 @@ use rand::random;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::artifacts::{EncodedProfileNullScene, EncodedResource, render_profile_null_preview};
+use super::artifacts::{
+    EncodedProfileNullScene, EncodedResource, render_profile_null_preview,
+    render_profile_null_preview_resolution,
+};
 use super::{current_engine_identity, hex_lower};
 use crate::session::{
     BoundDirectory, create_private_directory, promote_staged_artifacts_into,
@@ -34,6 +37,16 @@ struct PreviewRequest {
     schema: String,
     version: u32,
     bundle_sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewResolutionRequest {
+    schema: String,
+    version: u32,
+    bundle_sha256: String,
+    page: u32,
+    scale: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,6 +115,29 @@ fn parse_request(reader: &mut impl Read) -> Result<PreviewRequest, String> {
     Ok(request)
 }
 
+fn parse_resolution_request(reader: &mut impl Read) -> Result<PreviewResolutionRequest, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(REQUEST_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > REQUEST_MAX {
+        return Err("preview resolution request exceeds byte budget".into());
+    }
+    let request: PreviewResolutionRequest =
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if request.schema != "pliego.preview-resolution-request"
+        || request.version != 1
+        || !valid_digest(&request.bundle_sha256)
+        || request.page == 0
+        || !(1..=4).contains(&request.scale)
+        || canonical(&request)? != bytes
+    {
+        return Err("preview resolution request is not canonical version 1".into());
+    }
+    Ok(request)
+}
+
 pub(crate) fn write_preview_contract_probe(
     writer: &mut impl Write,
     servo_base: &str,
@@ -124,6 +160,72 @@ pub(crate) fn execute_preview(reader: &mut impl Read, servo_base: &str) -> Resul
     let root = BoundDirectory::open_private(std::env::current_dir().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     execute_bound(&root, &request, engine)
+}
+
+pub(crate) fn write_preview_resolution_contract_probe(
+    writer: &mut impl Write,
+    servo_base: &str,
+) -> Result<(), String> {
+    let engine = current_engine_identity(servo_base).map_err(|e| e.to_string())?;
+    let mut bytes = canonical(&serde_json::json!({
+        "schema":"pliego.preview-resolution-contract", "version":1, "engine":engine,
+        "request_version":1, "result_version":1, "renderer":"vello-cpu",
+        "scale_min":1, "scale_max":4, "dpi_per_scale":96,
+        "job_root_transport":"cwd-preview-resolution-v1", "request_max_bytes":REQUEST_MAX,
+        "input_max_bytes":INPUT_MAX, "page_max_count":100,
+        "page_max_pixels":pliego::raster::RESOLUTION_MAX_PAGE_PIXELS,
+        "output_max_bytes":pliego::raster::RESOLUTION_MAX_OUTPUT_BYTES,
+        "raster_estimate_max_bytes":pliego::raster::RESOLUTION_MAX_RASTER_ESTIMATE_BYTES
+    }))?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) fn execute_preview_resolution(
+    reader: &mut impl Read,
+    servo_base: &str,
+) -> Result<Vec<u8>, String> {
+    let request = parse_resolution_request(reader)?;
+    let engine = current_engine_identity(servo_base).map_err(|e| e.to_string())?;
+    let root = BoundDirectory::open_private(std::env::current_dir().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    execute_resolution_bound(&root, &request, engine)
+}
+
+fn execute_resolution_bound(
+    root: &BoundDirectory,
+    request: &PreviewResolutionRequest,
+    engine: super::EngineIdentity,
+) -> Result<Vec<u8>, String> {
+    let names = root.child_names(1).map_err(|e| e.to_string())?;
+    if names != vec![OsStr::new("input").to_owned()] {
+        return Err("preview job must contain only input".into());
+    }
+    let input = root
+        .open_child(OsStr::new("input"))
+        .map_err(|e| e.to_string())?;
+    let (scene, source) = load_bundle(&input, &request.bundle_sha256)?;
+    let rendered = render_profile_null_preview_resolution(&scene, request.page, request.scale)
+        .map_err(|e| e.to_string())?;
+    let output = Descriptor {
+        path: format!("output/page-{:04}.png", request.page),
+        media_type: "image/png".into(),
+        sha256: digest(&rendered.png),
+        bytes: rendered.png.len() as u64,
+    };
+    let mut receipt = canonical(&serde_json::json!({
+        "schema":"pliego.preview-resolution-result", "version":1,
+        "engine":engine, "source":source, "renderer":"vello-cpu",
+        "page":request.page, "scale":request.scale, "dpi":96 * request.scale,
+        "width":rendered.width, "height":rendered.height, "output":output
+    }))?;
+    receipt.push(b'\n');
+    publish(
+        root,
+        std::slice::from_ref(&rendered.png),
+        request.page as usize,
+    )?;
+    Ok(receipt)
 }
 
 fn execute_bound(
@@ -156,7 +258,7 @@ fn execute_bound(
     )?;
     // Serialize the full success frame before making any public output visible.
     receipt.push(b'\n');
-    publish(root, &pages)?;
+    publish(root, &pages, 1)?;
     Ok(receipt)
 }
 
@@ -350,7 +452,7 @@ fn validate_manifest(manifest: &Manifest, manifest_bytes: u64) -> Result<(), Str
     Ok(())
 }
 
-fn publish(root: &BoundDirectory, pages: &[Vec<u8>]) -> Result<(), String> {
+fn publish(root: &BoundDirectory, pages: &[Vec<u8>], first_page: usize) -> Result<(), String> {
     let root_path = root.current_path().map_err(|e| e.to_string())?;
     let parent = root_path.parent().ok_or("preview job has no parent")?;
     let mut container: Option<PathBuf> = None;
@@ -374,7 +476,7 @@ fn publish(root: &BoundDirectory, pages: &[Vec<u8>]) -> Result<(), String> {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(staged.join(format!("page-{:04}.png", index + 1)))
+                .open(staged.join(format!("page-{:04}.png", index + first_page)))
                 .map_err(|e| e.to_string())?;
             file.write_all(bytes).map_err(|e| e.to_string())?;
             file.sync_all().map_err(|e| e.to_string())?;
@@ -394,6 +496,56 @@ fn publish(root: &BoundDirectory, pages: &[Vec<u8>]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_request_requires_exact_canonical_integer_page_and_scale() {
+        let request = PreviewResolutionRequest {
+            schema: "pliego.preview-resolution-request".into(),
+            version: 1,
+            bundle_sha256: digest(b"bundle"),
+            page: 2,
+            scale: 3,
+        };
+        let bytes = canonical(&request).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes.clone()).unwrap(),
+            format!(
+                "{{\"bundle_sha256\":\"{}\",\"page\":2,\"scale\":3,\"schema\":\"pliego.preview-resolution-request\",\"version\":1}}",
+                request.bundle_sha256
+            )
+        );
+        assert!(parse_resolution_request(&mut bytes.as_slice()).is_ok());
+        for (key, value) in [
+            ("page", serde_json::json!(0)),
+            ("page", serde_json::json!(-1)),
+            ("page", serde_json::json!(1.5)),
+            ("page", serde_json::json!(true)),
+            ("scale", serde_json::json!(0)),
+            ("scale", serde_json::json!(5)),
+            ("scale", serde_json::json!(2.0)),
+            ("scale", serde_json::json!(false)),
+            ("extra", serde_json::json!(1)),
+        ] {
+            let mut changed = serde_json::to_value(&request).unwrap();
+            changed[key] = value;
+            let bytes = canonical(&changed).unwrap();
+            assert!(parse_resolution_request(&mut bytes.as_slice()).is_err());
+        }
+        let mut framed = bytes.clone();
+        framed.push(b'\n');
+        assert!(parse_resolution_request(&mut framed.as_slice()).is_err());
+        assert!(
+            parse_resolution_request(&mut vec![b' '; REQUEST_MAX as usize + 1].as_slice()).is_err()
+        );
+        let wrong_order = serde_json::to_vec(&request).unwrap();
+        assert!(parse_resolution_request(&mut wrong_order.as_slice()).is_err());
+        let duplicate =
+            String::from_utf8(bytes)
+                .unwrap()
+                .replacen("\"page\":2", "\"page\":2,\"page\":2", 1);
+        assert!(parse_resolution_request(&mut duplicate.as_bytes()).is_err());
+    }
+
     fn manifest() -> Manifest {
         Manifest {
             schema: "pliego.bundle-manifest".into(),

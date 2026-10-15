@@ -12,6 +12,9 @@ use InvalidArgumentException;
 use Pliego\Laravel\Exception\DocumentStorageException;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\PreviewEngine;
+use Pliego\Php\PreviewResolutionCache;
+use Pliego\Php\PreviewResolutionResponse;
+use Pliego\Php\PreviewResolutionResult;
 use Pliego\Php\PreviewResult;
 use Pliego\Php\RenderOptions;
 use Pliego\Php\RenderResult;
@@ -149,6 +152,27 @@ final class PendingDocument
         $engine = $this->previewEngine instanceof Closure ? ($this->previewEngine)() : $this->previewEngine;
 
         return $engine->preview($result);
+    }
+
+    /** Mutable request options do not affect an explicit retained preview. */
+    public function previewPageResolution(PreviewResult $preview, int $page, int $scale, ?PreviewResolutionCache $cache = null): PreviewResolutionResult
+    {
+        return $this->resolutionEngine()->pageResolution($preview, $page, $scale, $cache);
+    }
+
+    /** JSON body for an application-owned authenticated resolution route. */
+    public function previewResolutionResponse(PreviewResult $preview, array $request, ?PreviewResolutionCache $cache = null): string
+    {
+        return PreviewResolutionResponse::json($this->resolutionEngine(), $preview, $request, $cache);
+    }
+
+    private function resolutionEngine(): PreviewEngine
+    {
+        if ($this->previewEngine === null) {
+            throw new RuntimeException('Pliego preview engine is not configured');
+        }
+
+        return $this->previewEngine instanceof Closure ? ($this->previewEngine)() : $this->previewEngine;
     }
 
     public function download(string $filename = 'document.pdf'): BinaryFileResponse

@@ -40,8 +40,10 @@ fidelity is a separate required capability, governed by the approved bounded
 [Cairo96 reference contract](adr/0020-cairo96-reference-profile.md). Each candidate
 must pass its exact-source acceptance gates before claiming that scope.
 
-Optional later work includes selectable preview overlays, broader image and variable-font
-qualification, zoom/DPI profiles, richer graphics state, semantic editing, live
+Native higher-resolution replay has a separate development contract in
+[ADR 0021](adr/0021-native-preview-resolution.md); qualify its actual pixels and
+consumer behavior separately from Cairo96. Optional later work includes selectable
+preview overlays, broader image and variable-font qualification, richer graphics state, semantic editing, live
 network, hostile-input isolation, pooling and GPU preview. PDF/UA needs a separate
 semantic profile and validator/reader evidence; profile-null has no semantic layer.
 These extensions must not silently enlarge the initial product denominator.
@@ -56,7 +58,9 @@ validated authority. Neither adapter reshapes text or performs another layout.
 
 The existing API 2 render tuple and closed delivery manifest remain unchanged.
 Preview uses the separately negotiated `--preview-contract-probe` / `preview-api2`
-capability, owner-private staging and a separately bound receipt. Do not append
+capability, owner-private staging and a separately bound receipt. Single-page native
+resolution replay additionally negotiates `--preview-resolution-contract-probe` /
+`preview-resolution-api2`, preserving the original full preview and review. Do not append
 preview files or fields to the old tuple as an implicit compatibility change.
 A PDF reader may independently validate the frozen export; substituting a PDF-only
 view changes the product architecture and needs an explicit decision.

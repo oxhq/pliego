@@ -18,7 +18,10 @@ use pliego::capture::{
     CapturedPageStyleSource, CapturedRectAppUnits, SceneCapture,
 };
 use pliego::pdf::{PdfFontResource, PdfFontVariation, render_document_pdf};
-use pliego::raster::{RasterFontResource, RasterFontVariation, render_pages_png_with_images};
+use pliego::raster::{
+    RESOLUTION_MAX_PAGE_PIXELS, RasterFontResource, RasterFontVariation, RasterPageResolution,
+    render_page_png_with_images_at_resolution, render_pages_png_with_images,
+};
 use pliego::{
     Color, DocumentScene, FillRule, Glyph, Operation, OperationMeta, Page, Rect, Size, Utf8Range,
 };
@@ -540,6 +543,123 @@ pub(crate) fn render_profile_null_preview(
     })?;
     check_preview_output_budget(pages.iter().map(|page| page.len() as u64))?;
     Ok(pages)
+}
+
+pub(crate) struct ResolutionPreview {
+    pub(crate) png: Vec<u8>,
+    pub(crate) width: u16,
+    pub(crate) height: u16,
+}
+
+/// Replay only the selected page with exact fixed-point target extents. Retained
+/// scene/resources remain immutable; the raster context applies the native scale.
+pub(crate) fn render_profile_null_preview_resolution(
+    encoded: &EncodedProfileNullScene,
+    page_number: u32,
+    scale: u32,
+) -> Result<ResolutionPreview, ArtifactError> {
+    if !(1..=4).contains(&scale) || page_number == 0 {
+        return Err(ArtifactError::new(
+            "preview resolution requires page >= 1 and scale 1..4",
+        ));
+    }
+    let public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes)
+        .map_err(|error| ArtifactError::new(format!("cannot decode preview geometry: {error}")))?;
+    if public.pages.len() > PREVIEW_MAX_PAGES {
+        return Err(ArtifactError::new(
+            "preview exceeds 100-page admission limit",
+        ));
+    }
+    let page_index = usize::try_from(page_number - 1)
+        .map_err(|_| ArtifactError::new("preview page index overflow"))?;
+    let page = public
+        .pages
+        .get(page_index)
+        .ok_or_else(|| ArtifactError::new("preview page is outside the retained scene"))?;
+    let width = resolution_pixel_extent(page.size_app_units.width, scale)?;
+    let height = resolution_pixel_extent(page.size_app_units.height, scale)?;
+    if u64::from(width) * u64::from(height) > RESOLUTION_MAX_PAGE_PIXELS {
+        return Err(ArtifactError::new(
+            "preview resolution exceeds per-page pixel admission limit",
+        ));
+    }
+    // Establish canonical identity, complete resource closure and font-instance
+    // authority through exactly the adapter used by the PDF and v1 preview paths.
+    let input = decode_pdf_adapter_input(encoded)?;
+    let variations: BTreeMap<_, Vec<_>> = input
+        .fonts
+        .iter()
+        .map(|(identity, binding)| {
+            (
+                identity.clone(),
+                binding
+                    .variations
+                    .iter()
+                    .map(|variation| RasterFontVariation {
+                        tag: variation.tag,
+                        value: variation.value,
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    for resource in encoded.resources.values() {
+        if resource.media_type != FONT_MEDIA_TYPE
+            && !matches!(resource.media_type, "image/png" | "image/jpeg")
+        {
+            return Err(ArtifactError::new(format!(
+                "canonical scene preview requires PNG or JPEG images, found {}",
+                resource.media_type
+            )));
+        }
+    }
+    let png = render_page_png_with_images_at_resolution(
+        &input.scene,
+        page_index,
+        RasterPageResolution {
+            scale,
+            width,
+            height,
+        },
+        |identity| {
+            let binding = input.fonts.get(identity)?;
+            let resource = encoded.resources.get(&binding.resource)?;
+            Some(RasterFontResource {
+                bytes: &resource.bytes,
+                face_index: binding.face_index,
+                variations: variations.get(identity)?.as_slice(),
+                synthetic_bold: binding.synthetic_bold,
+            })
+        },
+        |resource| {
+            encoded
+                .resources
+                .get(resource)
+                .map(|entry| entry.bytes.as_slice())
+        },
+    )
+    .map_err(|error| {
+        ArtifactError::new(format!("canonical scene preview rendering failed: {error}"))
+    })?;
+    check_preview_output_budget([png.len() as u64])?;
+    Ok(ResolutionPreview { png, width, height })
+}
+
+fn resolution_pixel_extent(app_units: i32, scale: u32) -> Result<u16, ArtifactError> {
+    let units = u64::try_from(app_units)
+        .ok()
+        .filter(|units| *units > 0)
+        .ok_or_else(|| ArtifactError::new("preview page extent must be positive"))?;
+    if !(1..=4).contains(&scale) {
+        return Err(ArtifactError::new("preview resolution scale must be 1..4"));
+    }
+    let pixels = units
+        .checked_mul(u64::from(scale))
+        .and_then(|units| units.checked_add(59))
+        .ok_or_else(|| ArtifactError::new("preview page extent overflow"))?
+        / 60;
+    u16::try_from(pixels)
+        .map_err(|_| ArtifactError::new("preview page extent exceeds raster u16 limit"))
 }
 
 fn preview_pixel_extent(app_units: i32) -> Result<u64, ArtifactError> {
@@ -2005,6 +2125,63 @@ mod tests {
     }
 
     #[test]
+    fn resolution_admission_uses_exact_integer_scaled_extents() {
+        for scale in 1..=4 {
+            assert_eq!(resolution_pixel_extent(60, scale).unwrap(), scale as u16);
+            assert_eq!(
+                resolution_pixel_extent(61, scale).unwrap(),
+                scale as u16 + 1
+            );
+            assert_eq!(
+                resolution_pixel_extent(20, scale).unwrap(),
+                (scale as u16).div_ceil(3)
+            );
+        }
+        for extent in [-1, 0, i32::MAX] {
+            assert!(resolution_pixel_extent(extent, 4).is_err());
+        }
+        for scale in [0, 5, u32::MAX] {
+            assert!(resolution_pixel_extent(60, scale).is_err());
+        }
+    }
+
+    #[test]
+    fn resolution_adapter_selects_native_page_and_preserves_retained_authority() {
+        let mut encoded = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        let mut second = public.pages[0].clone();
+        second.number = 2;
+        public.pages.push(second);
+        replace_public_scene(&mut encoded, &public);
+        let retained = encoded.clone();
+        let ordinary = render_profile_null_preview(&encoded).unwrap();
+        let first = render_profile_null_preview_resolution(&encoded, 1, 1).unwrap();
+        assert_eq!(first.png, ordinary[0]);
+        let second = render_profile_null_preview_resolution(&encoded, 2, 3).unwrap();
+        assert_eq!(
+            u64::from(second.width),
+            (u64::try_from(public.pages[1].size_app_units.width).unwrap() * 3).div_ceil(60)
+        );
+        assert_eq!(
+            u64::from(second.height),
+            (u64::try_from(public.pages[1].size_app_units.height).unwrap() * 3).div_ceil(60)
+        );
+        assert_eq!(
+            second.png,
+            render_profile_null_preview_resolution(&encoded, 2, 3)
+                .unwrap()
+                .png
+        );
+        assert_eq!(encoded, retained);
+        assert!(render_profile_null_preview_resolution(&encoded, 0, 1).is_err());
+        assert!(render_profile_null_preview_resolution(&encoded, 3, 1).is_err());
+        assert!(render_profile_null_preview_resolution(&encoded, 1, 5).is_err());
+        let mut changed = encoded.clone();
+        changed.bytes.push(b' ');
+        assert!(render_profile_null_preview_resolution(&changed, 1, 1).is_err());
+    }
+
+    #[test]
     fn preview_actual_output_bytes_have_an_independent_aggregate_limit() {
         assert!(check_preview_output_budget([PREVIEW_MAX_OUTPUT_BYTES]).is_ok());
         assert!(check_preview_output_budget([PREVIEW_MAX_OUTPUT_BYTES, 1])
@@ -2245,9 +2422,13 @@ mod tests {
         *resource = identity.clone();
         *media_type = PublicImageMediaType::Jpeg;
         encoded.resources.remove(IMAGE_RESOURCE);
-        encoded.resources.insert(identity.clone(), EncodedResource {
-            media_type: "image/jpeg", bytes: bytes.to_vec(),
-        });
+        encoded.resources.insert(
+            identity.clone(),
+            EncodedResource {
+                media_type: "image/jpeg",
+                bytes: bytes.to_vec(),
+            },
+        );
         replace_public_scene(&mut encoded, &public);
         let retained = encoded.clone();
         let pages = render_profile_null_preview(&encoded).unwrap();

@@ -50,7 +50,10 @@ pub(crate) use execution::{Api2CommandOutcome, execute_render};
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
 ))]
-pub(crate) use preview::{execute_preview, write_preview_contract_probe};
+pub(crate) use preview::{
+    execute_preview, execute_preview_resolution, write_preview_contract_probe,
+    write_preview_resolution_contract_probe,
+};
 pub(crate) use input_job::ResolvedInputJob;
 #[cfg(all(
     test,

@@ -70,8 +70,8 @@ function viewerFixture(string $root, int $count = 2, array $links = []): Preview
     $scenePages = [];
     $pages = [];
     for ($i = 1; $i <= $count; $i++) {
-        // A fractional 1.5 x 2.5 CSS-pixel page rounds to a 2 x 3 PNG. Link
-        // percentages must use that raster box, not stretch the physical page.
+        // A fractional 1.5 x 2.5 CSS-pixel page rounds to a 2 x 3 PNG.
+        // Replacing that bitmap must not change the canonical page or links.
         $scenePages[] = ['number' => $i, 'size_app_units' => ['width' => 90, 'height' => 150], 'operations' => $links];
         $png = viewerPng(2, 3);
         $path = sprintf('output/page-%04d.png', $i);
@@ -111,19 +111,42 @@ $title = '</title><script>injected()</script><img src=https://evil.test>&"';
 $html = PreviewViewer::html($preview, $title);
 viewerExpect(! str_contains($html, '<script>injected') && str_contains($html, '&lt;/title&gt;'), 'title became executable markup');
 viewerExpect(substr_count($html, 'src="data:image/png;base64,') === 2, 'not every native page was inlined');
-viewerExpect(str_contains($html, 'width="2" height="3"') && str_contains($html, '#sheet-2{width:calc(2px * var(--zoom))}'), 'viewer lost raster aspect ratio');
-viewerExpect(str_contains($html, '#link-1{left:25.00000000%;top:33.33333333%;width:50.00000000%;height:33.33333333%}'), 'link rectangle does not follow exact raster coordinates');
+viewerExpect(str_contains($html, 'width="2" height="3"') && str_contains($html, '#sheet-2{width:calc(90px / 60 * var(--zoom));height:calc(150px / 60 * var(--zoom))}'), 'viewer lost canonical CSS geometry');
+viewerExpect(str_contains($html, '#sheet-1 .source-scale-1{width:calc(2px / 1 * var(--zoom));height:calc(3px / 1 * var(--zoom))}') && str_contains($html, '.sheet{position:relative;overflow:hidden;') && ! str_contains($html, '.sheet img{display:block;width:100%;'), 'viewer stretches fractional base raster padding into the physical page');
+viewerExpect(str_contains($html, '#link-1{left:33.33333333%;top:40.00000000%;width:66.66666667%;height:40.00000000%}'), 'link rectangle does not follow exact app-unit coordinates');
 viewerExpect(str_contains($html, 'href="https://example.test/?a=1&amp;b=2"') && str_contains($html, 'rel="noopener noreferrer"'), 'document link was not safely escaped');
 viewerExpect(! str_contains($html, $root) && ! str_contains($html, 'pliego.document-scene') && ! str_contains($html, '%PDF-'), 'viewer leaked host paths, scene JSON or PDF bytes');
 viewerExpect(! str_contains($html, 'onclick=') && ! str_contains($html, 'style="') && ! str_contains($html, '<script src='), 'viewer requires unsafe inline handlers/styles or remote scripts');
 viewerExpect(str_contains($html, 'id="page-picker"') && str_contains($html, 'aria-live="polite"') && str_contains($html, 'id="zoom"'), 'accessible controls are missing');
 viewerExpect(str_contains($html, '<noscript>') && ! str_contains($html, 'approve('), 'viewer requires scripts to see pages or approves automatically');
+viewerExpect(str_contains($html, 'Bitmap zoom uses the embedded 96 DPI preview, up to 100%.') && ! str_contains($html, '<option value="1.25">') && ! str_contains($html, '<option value="4">'), 'static bitmap viewer overstates its zoom support');
+viewerExpect(! str_contains($html, 'connect-src &#039;self&#039;') && ! str_contains($html, 'img-src data: blob:'), 'static viewer permits native endpoint traffic');
 preg_match('/<style nonce="([A-Za-z0-9+\/=]+)">/', $html, $nonce);
 viewerExpect(isset($nonce[1]) && str_contains($html, '<script nonce="'.$nonce[1].'">') && str_contains($html, 'nonce-'.$nonce[1]), 'CSP does not bind scripts/styles');
 preg_match_all('/src="data:image\/png;base64,([A-Za-z0-9+\/=]+)"/', $html, $images);
 foreach ($images[1] as $i => $encoded) {
     viewerExpect(base64_decode($encoded, true) === file_get_contents($preview->jobPath.'/'.$preview->receipt['pages'][$i]['path']), 'inline image differs from hash-bound native bytes');
 }
+
+$native = PreviewViewer::html($preview, $title, '/preview/native-detail');
+viewerExpect(str_contains($native, '<option value="0.5">50%</option>') && str_contains($native, '<option value="1.25">125%</option>') && str_contains($native, '<option value="4">400%</option>'), 'native viewer lacks 50–400% zoom choices');
+viewerExpect(str_contains($native, 'connect-src &#039;self&#039;') && str_contains($native, 'img-src data: blob:'), 'native viewer CSP does not restrict fetches to the same origin');
+viewerExpect(str_contains($native, '"endpoint":"/preview/native-detail"') && str_contains($native, '"bundle_sha256":"'.$preview->document->deliveryIdentity.'"') && str_contains($native, '"base_preview_sha256":"'.$preview->receiptIdentity.'"'), 'native viewer does not bind requests to this generation and base receipt');
+viewerExpect(str_contains($native, '"pages":[{"width":90,"height":150},{"width":90,"height":150}]'), 'native viewer lost exact source geometry');
+viewerExpect(str_contains($native, '#sheet-1 .source-scale-2{width:calc(3px / 2 * var(--zoom));height:calc(5px / 2 * var(--zoom))}') && str_contains($native, '#sheet-1 .source-scale-3{width:calc(5px / 3 * var(--zoom));height:calc(8px / 3 * var(--zoom))}'), 'native raster CSS does not preserve painted coordinates while clipping ceil padding');
+viewerExpect(str_contains($native, 'new AbortController()') && str_contains($native, 'generation === request.generation') && str_contains($native, 'sourceScale = Math.max(1, Math.ceil(scale))'), 'native requests lack cancellation, stale-response protection or discrete resolution');
+viewerExpect(str_contains($native, 'cache.size >= 3 || memory + png.memory > maxMemory') && str_contains($native, 'png.memory > maxMemory') && str_contains($native, 'URL.revokeObjectURL(entry.url)') && str_contains($native, 'width * height * 4 + bytes.byteLength'), 'native retained PNG/pixel cache is not bounded and released');
+viewerExpect(str_contains($native, "crypto.subtle.digest('SHA-256', bytes)") && str_contains($native, 'result.base_preview_sha256 !== config.base_preview_sha256') && str_contains($native, 'result.page !== page || result.scale !== scale'), 'native response identity or PNG integrity is not checked');
+viewerExpect(str_contains($native, 'The base preview is still available; change zoom or page to retry.') && str_contains($native, "credentials: 'same-origin', redirect: 'error'"), 'native failure fallback or same-origin fetch safeguards are missing');
+viewerExpect(! str_contains($native, 'approve(') && ! str_contains($native, '%PDF-') && ! str_contains($native, $root), 'native zoom exposes the source or mutates approval');
+foreach (['', 'native-detail', '//evil.test/native', 'https://user:secret@evil.test/native', '/\\evil.test/native', '/native?token=secret', '/native#fragment', "/native\nInjected", '/native%0aInjected', '/native%5cevil', '/native path', "/native\u{0085}control", "/native\xffinvalid"] as $endpoint) {
+    viewerReject(fn () => PreviewViewer::html($preview, resolutionEndpoint: $endpoint), 'unsafe native endpoint accepted: '.json_encode($endpoint));
+}
+$injectedEndpoint = '/preview/\'"><script>injected()</script>';
+$safeConfig = PreviewViewer::html($preview, resolutionEndpoint: $injectedEndpoint);
+viewerExpect(! str_contains($safeConfig, '<script>injected') && str_contains($safeConfig, '\\u003Cscript\\u003E'), 'native configuration became executable markup');
+preg_match('/<style nonce="([A-Za-z0-9+\/=]+)">/', $native, $nativeNonce);
+viewerExpect(isset($nativeNonce[1]) && str_contains($native, '<script nonce="'.$nativeNonce[1].'">') && str_contains($native, 'nonce-'.$nativeNonce[1]), 'native CSP does not bind configuration and code to the nonce');
 
 foreach (['document.pdf', 'scene.json', 'bundle.json', 'preview.json', 'output/page-0001.png'] as $path) {
     $bytes = file_get_contents($preview->jobPath.'/'.$path);
@@ -161,4 +184,7 @@ viewerExpect(substr_count($many, 'src="data:image/png;base64,') === 100, 'viewer
 if (isset($argv[1])) {
     file_put_contents($argv[1], $html);
 }
-echo "Preview viewer: integrity, CSP, injection, geometry, links and 100 pages passed (fixture bytes; no render/approval)\n";
+if (isset($argv[2])) {
+    file_put_contents($argv[2], $native);
+}
+echo "Preview viewer: integrity, CSP, native contract, injection, exact geometry, links and 100 pages passed (fixture bytes; no render/approval)\n";

@@ -85,9 +85,8 @@ $sameResult = $reviewed->result();
 ```
 
 `PreviewViewer::html($preview, 'Invoice preview')` creates a self-contained page
-viewer from verified native PNG snapshots, with page navigation, zoom and canonical
-link rectangles. Zoom from 50% to 200% scales the retained 96-DPI bitmap; it does not
-rerender at higher resolution or add image detail. It never executes the document's authored HTML or JavaScript and
+viewer from verified native PNG snapshots, with page navigation, 50–100% display
+zoom and canonical link rectangles. It never executes the document's authored HTML or JavaScript and
 does not approve a generation. Serve it as HTML behind application access control;
 the application owns review actions, persistence, expiry and retention. The embedded
 nonce-based Content Security Policy permits only its controls, styles and data images.
@@ -98,6 +97,43 @@ admission. Base64 adds about one third to the image body size; source verificati
 HTML construction and browser decoding need additional memory. It supplies raster
 pages with clickable links, not selectable document text or a semantic accessibility
 profile. Changed or pruned evidence fails before a viewer is returned.
+
+For native detail at higher zoom, use a binary advertising the separate
+`--preview-resolution-contract-probe` capability and an authenticated same-origin
+resolution route:
+
+```php
+$previewEngine = new Pliego\Php\PreviewEngine([$binary], $existingPreviewWorkDirectory);
+$page = $previewEngine->pageResolution($preview, page: 1, scale: 2);
+$pngAt192Dpi = $page->pageBytes();
+
+$html = Pliego\Php\PreviewViewer::html(
+    $preview, 'Invoice preview', '/documents/retained-id/preview-resolution',
+);
+// Inside that route, load this user's retained $preview and return JSON:
+$json = Pliego\Php\PreviewResolutionResponse::json($previewEngine, $preview, $_GET);
+```
+
+Serve the route with `Content-Type: application/json` and private, no-store cache
+headers; apply application authorization and normal HTTP error handling. It accepts
+only the viewer's bundle/base-preview identities, page and scale. Those identities
+do not grant access. The viewer requests native scale 1, 2, 3 or 4 on demand for
+50–400% display zoom. Source scene/resources and the original PDF remain frozen;
+the resolution result does not replace the full preview or its review acknowledgement.
+
+The default owner-private disk cache retains at most 256 MiB and admits one native
+resolution operation at a time per cache. Pass an explicit
+`PreviewResolutionCache($privateDirectory, $maxBytes)` to `pageResolution()` or
+`PreviewResolutionResponse::json()` to control ownership and retention. Busy caches
+fail immediately. Each selected page is limited to 16 million output pixels and
+64 MiB encoded PNG, with a separate 512 MiB raster allocation admission estimate;
+this estimate is not a process-memory ceiling. Large pages can reject at higher
+scales. Base64 responses, source verification and browser decoding use additional
+memory. The viewer bounds its own cache and discards superseded responses.
+
+See [ADR 0021](../../docs/pliego/adr/0021-native-preview-resolution.md) for exact
+geometry, budgets and separate same-DPI qualification requirements. This capability
+does not extend the Cairo96 acceptance profile or imply arbitrary-zoom reader parity.
 
 Replay reads the frozen scene/resources and verifies the original PDF; it does
 not render HTML again. Review rechecks the receipt, engine/source identities,

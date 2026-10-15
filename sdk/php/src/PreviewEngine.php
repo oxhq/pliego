@@ -130,6 +130,74 @@ final readonly class PreviewEngine
         return new PreviewResult($document, $job, $receipt, 'sha256:'.hash('sha256', $json));
     }
 
+    /** Replay just one page at an integer native scale, retaining the original review. */
+    public function pageResolution(PreviewResult $base, int $page, int $scale, ?PreviewResolutionCache $cache = null): PreviewResolutionResult
+    {
+        if ($page < 1 || $page > count($base->receipt['pages'] ?? []) || $scale < 1 || $scale > 4) {
+            throw new \InvalidArgumentException('resolution page or scale is out of range');
+        }
+        $base->assertCurrent();
+        $probe = $this->run([...$this->command, '--preview-resolution-contract-probe'], null, '');
+        $expected = ['schema' => 'pliego.preview-resolution-contract', 'version' => 1, 'engine' => $base->document->metadata['engine'], 'request_version' => 1, 'result_version' => 1, 'renderer' => 'vello-cpu', 'scale_min' => 1, 'scale_max' => 4, 'dpi_per_scale' => 96, 'job_root_transport' => 'cwd-preview-resolution-v1', 'request_max_bytes' => 1048576, 'input_max_bytes' => 134217728, 'page_max_count' => 100, 'page_max_pixels' => 16000000, 'output_max_bytes' => 67108864, 'raster_estimate_max_bytes' => 536870912];
+        if (! self::same($probe, $expected)) {
+            throw new RuntimeException('unsupported native page-resolution capability');
+        }
+        $work = realpath($this->workDirectory);
+        if ($work === false || ! is_dir($work) || is_link($this->workDirectory) || dirname($work) === $work) {
+            throw new RuntimeException('resolution work directory must be an existing private directory');
+        }
+        $cache ??= new PreviewResolutionCache($work.'/preview-resolution-cache');
+
+        return $cache->remember($base, $page, $scale, function (string $job) use ($base, $page, $scale): PreviewResolutionResult {
+            $source = self::assertSource($base->document);
+            if (! mkdir($job.'/input', 0700)) {
+                throw new RuntimeException('cannot create resolution input');
+            }
+            foreach ($source as $relative => $bytes) {
+                $path = $job.'/input/'.$relative;
+                if (! is_dir(dirname($path)) && ! mkdir(dirname($path), 0700, true)) {
+                    throw new RuntimeException('cannot create resolution resource directory');
+                }
+                $stream = fopen($path, 'xb');
+                if ($stream === false) {
+                    throw new RuntimeException('cannot stage resolution input');
+                }
+                try {
+                    if (fwrite($stream, $bytes) !== strlen($bytes)) {
+                        throw new RuntimeException('short resolution input write');
+                    }
+                } finally {
+                    fclose($stream);
+                }
+            }
+            $request = json_encode(['bundle_sha256' => $base->document->deliveryIdentity, 'page' => $page, 'scale' => $scale, 'schema' => 'pliego.preview-resolution-request', 'version' => 1], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $receipt = $this->run([...$this->command, 'preview-resolution-api2'], $job, $request);
+            if (($receipt['page'] ?? null) !== $page || ($receipt['scale'] ?? null) !== $scale) {
+                throw new RuntimeException('native resolution differs from request');
+            }
+            $base->assertCurrent();
+            PreviewResolutionResult::assertReceipt($base, $job, $receipt);
+            $json = CanonicalJson::encodeFrame($receipt, 'native resolution receipt');
+            if (file_put_contents($job.'/resolution.json', $json) !== strlen($json)) {
+                throw new RuntimeException('cannot retain resolution receipt');
+            }
+            // Resolution cache retention needs no duplicate source closure.
+            foreach ($source as $relative => $_) {
+                if (! unlink($job.'/input/'.$relative)) {
+                    throw new RuntimeException('cannot remove staged resolution input');
+                }
+            }
+            if (is_dir($job.'/input/resources') && ! rmdir($job.'/input/resources')) {
+                throw new RuntimeException('cannot remove staged resolution resources');
+            }
+            if (! rmdir($job.'/input')) {
+                throw new RuntimeException('cannot remove staged resolution input directory');
+            }
+
+            return new PreviewResolutionResult($base, $job, $receipt, 'sha256:'.hash('sha256', $json));
+        });
+    }
+
     /** @return array<string,string> Verified bounded snapshots of the closure. */
     public static function assertSource(RenderResult $document): array
     {
@@ -180,11 +248,11 @@ final readonly class PreviewEngine
                 throw new RuntimeException('preview path contains link');
             }
         }
-        $stat = lstat($path);
+        $stat = @lstat($path);
         if ($stat === false || ($stat['mode'] & 0170000) !== 0100000 || $stat['nlink'] !== 1) {
             throw new RuntimeException('preview source must be an unlinked regular file');
         }
-        $stream = fopen($path, 'rb');
+        $stream = @fopen($path, 'rb');
         if ($stream === false) {
             throw new RuntimeException('cannot open preview file');
         }
@@ -278,7 +346,7 @@ final readonly class PreviewEngine
     public static function readReceipt(string $path, string $identity): string
     {
         clearstatcache(true, $path);
-        $size = filesize($path);
+        $size = @filesize($path);
         if (! is_int($size) || $size < 1 || $size > 1048576) {
             throw new RuntimeException('preview receipt exceeds budget');
         }
@@ -367,7 +435,7 @@ final readonly class PreviewEngine
             return $value;
         } finally {
             if (is_resource($process)) {
-                proc_terminate($process,9);
+                proc_terminate($process, 9);
                 proc_close($process);
             }
             fclose($in);

@@ -145,14 +145,25 @@ return response($html)->header('Cache-Control', 'private, no-store');
 ```
 
 Place the route behind application access control. The viewer shows verified native
-pages with navigation, zoom and canonical links; it does not approve them. Zoom from
-50% to 200% scales the retained 96-DPI bitmap without higher-resolution replay or
-additional image detail. The application records the user's explicit review action separately. Configure
+pages with navigation, 50–100% display zoom and canonical links; it does not approve
+them. The application records the user's explicit review action separately. Configure
 `PLIEGO_PREVIEW_WORK_DIR` and `PLIEGO_PREVIEW_TIMEOUT_SECONDS` (default 180 seconds)
 independently of render settings. The application provisions the work directory's
 parent; an absent preview directory is created privately on first preview use.
 Unused preview configuration does not affect ordinary rendering. Manual factory
 constructors can pass a `PreviewEngine` as their final optional argument.
+
+For 50–400% zoom with native detail, pass an authenticated same-origin resolution
+route as the viewer's third argument. The factory, facade and pending document expose
+`previewPageResolution($preview, $page, $scale, $cache = null)` for one retained page
+at native scale 1–4 (96–384 DPI). `Pliego\Php\PreviewResolutionResponse::json()`
+validates the viewer query and creates the JSON response; inject the same configured
+`PreviewEngine`, select the retained preview under application authorization and
+serve private, no-store JSON. See the [PHP example](../php/README.md) and
+[resolution contract](../../docs/pliego/adr/0021-native-preview-resolution.md).
+The bounded cache fails immediately when busy. Pixel and allocation admission can
+reject a large page at higher scales; source resources, review and original PDF
+remain bound to their existing generation.
 
 `previewResult()` always replays the supplied retained result, ignoring mutable
 builder settings and performing no new render. Serve `pageBytes(1)` as `image/png` under

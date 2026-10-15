@@ -8,7 +8,7 @@ use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size as FontSize};
 use skrifa::outline::DrawSettings;
 use std::fmt;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::sync::Arc;
 
 use vello_cpu::color::palette::css::WHITE;
@@ -39,6 +39,21 @@ pub struct RasterFontResource<'a> {
     pub variations: &'a [RasterFontVariation],
     pub synthetic_bold: bool,
 }
+
+/// Exact target dimensions for a selected canonical page at an integer CSS scale.
+/// Callers with fixed-point geometry must compute each extent as `ceil(app_units * scale / 60)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RasterPageResolution {
+    pub scale: u32,
+    pub width: u16,
+    pub height: u16,
+}
+
+pub const RESOLUTION_MAX_PAGE_PIXELS: u64 = 16_000_000;
+pub const RESOLUTION_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const RESOLUTION_MAX_RASTER_ESTIMATE_BYTES: u64 = 512 * 1024 * 1024;
+const RESOLUTION_RESERVED_BYTES_PER_PIXEL: u64 = 24;
+const RESOLUTION_FIXED_RESERVATION: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RasterError {
@@ -76,11 +91,15 @@ pub enum RasterError {
     },
     PngEncoding(String),
     GeometryBudget(&'static str),
+    ResolutionBudget(&'static str),
 }
 
 impl fmt::Display for RasterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ResolutionBudget(message) => {
+                write!(formatter, "preview resolution admission failed: {message}")
+            },
             Self::GeometryBudget(message) => {
                 write!(formatter, "page geometry budget exceeded: {message}")
             },
@@ -263,9 +282,207 @@ pub fn render_pages_png_with_images<'font, 'image>(
                 &mut fonts,
                 &mut images,
                 &mut image_budget,
+                None,
             )
         })
         .collect()
+}
+
+/// Replay one retained page at native resolution, without shaping, layout or bitmap resizing.
+///
+/// The separate resolution profile admits at most 16 million output pixels and 64 MiB of
+/// encoded PNG. Its conservative 512 MiB working reservation is an admission estimate,
+/// not an allocator or process RSS limit. Existing image limits are independently enforced.
+pub fn render_page_png_with_images_at_resolution<'font, 'image>(
+    scene: &DocumentScene,
+    page_index: usize,
+    resolution: RasterPageResolution,
+    mut resolve_font: impl FnMut(&str) -> Option<RasterFontResource<'font>>,
+    mut resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
+) -> Result<Vec<u8>, RasterError> {
+    scene.validate().map_err(RasterError::InvalidScene)?;
+    let page = scene
+        .pages
+        .get(page_index)
+        .ok_or(RasterError::ResolutionBudget(
+            "page is outside the retained scene",
+        ))?;
+    let mut estimate = resolution_surface_reservation(page, resolution)?;
+    let mut retained_fonts = HashMap::new();
+    let mut font_blobs = HashSet::new();
+    let mut retained_images = HashMap::new();
+    let mut admitted_images = ImageBudget::default();
+    let mut image_transient = 0_u64;
+    for (index, operation) in page.operations.iter().enumerate() {
+        match operation {
+            Operation::Text { font, .. } if !retained_fonts.contains_key(font) => {
+                let resource =
+                    resolve_font(font).ok_or_else(|| RasterError::MissingFont(font.clone()))?;
+                if font_blobs.insert((resource.bytes.as_ptr() as usize, resource.bytes.len())) {
+                    estimate = resolution_reserve(estimate, resource.bytes.len() as u64)?;
+                }
+                retained_fonts.insert(font.clone(), resource);
+            },
+            Operation::Image { resource, .. } if !retained_images.contains_key(resource) => {
+                let bytes = resolve_image(resource)
+                    .ok_or_else(|| RasterError::MissingImage(resource.clone()))?;
+                check_encoded_bytes(bytes.len()).map_err(|e| image_limit_error(resource, e))?;
+                let (width, height, transient) =
+                    resolution_image_reservation(index, resource, bytes)?;
+                let charge = admitted_images
+                    .check(width, height, 4)
+                    .map_err(|e| image_limit_error(resource, e))?;
+                admitted_images.commit(charge);
+                let cache = width
+                    .checked_mul(height)
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .ok_or(RasterError::ResolutionBudget(
+                        "image cache reservation overflow",
+                    ))?;
+                estimate = resolution_reserve(estimate, cache)?;
+                image_transient = image_transient.max(transient);
+                retained_images.insert(resource.clone(), bytes);
+            },
+            _ => {},
+        }
+    }
+    resolution_reserve(estimate, image_transient)?;
+    // Freeze resolver authority before any font copy, raster surface or image decode.
+    let mut fonts = RasterFontCache::default();
+    let mut images = HashMap::new();
+    let mut image_budget = ImageBudget::default();
+    render_page_png(
+        page,
+        &mut |identity| retained_fonts.get(identity).copied(),
+        &mut |identity| retained_images.get(identity).copied(),
+        true,
+        &mut fonts,
+        &mut images,
+        &mut image_budget,
+        Some(resolution),
+    )
+}
+
+fn resolution_surface_reservation(
+    page: &Page,
+    resolution: RasterPageResolution,
+) -> Result<u64, RasterError> {
+    if !(1..=4).contains(&resolution.scale) || resolution.width == 0 || resolution.height == 0 {
+        return Err(RasterError::ResolutionBudget(
+            "scale must be 1..4 and extents positive",
+        ));
+    }
+    for (logical, extent) in [
+        (page.size.width, resolution.width),
+        (page.size.height, resolution.height),
+    ] {
+        let scaled = logical * f64::from(resolution.scale);
+        // A fixed-point extent that lands exactly on a pixel must not gain a
+        // floating-point rounding pixel when checked against its logical adapter.
+        let nearest = scaled.round();
+        let tolerance = scaled.abs().max(1.0) * f64::EPSILON * 4.0;
+        let exact = if (scaled - nearest).abs() <= tolerance {
+            nearest
+        } else {
+            scaled
+        };
+        if exact.ceil() != f64::from(extent) {
+            return Err(RasterError::ResolutionBudget(
+                "target extents differ from physical page",
+            ));
+        }
+    }
+    let pixels = u64::from(resolution.width) * u64::from(resolution.height);
+    if pixels > RESOLUTION_MAX_PAGE_PIXELS {
+        return Err(RasterError::ResolutionBudget("per-page pixel limit"));
+    }
+    resolution_reserve(
+        pixels * RESOLUTION_RESERVED_BYTES_PER_PIXEL,
+        RESOLUTION_FIXED_RESERVATION,
+    )
+}
+
+fn resolution_reserve(current: u64, additional: u64) -> Result<u64, RasterError> {
+    current
+        .checked_add(additional)
+        .filter(|bytes| *bytes <= RESOLUTION_MAX_RASTER_ESTIMATE_BYTES)
+        .ok_or(RasterError::ResolutionBudget(
+            "estimated raster working-byte limit",
+        ))
+}
+
+fn resolution_image_reservation(
+    index: usize,
+    resource: &str,
+    bytes: &[u8],
+) -> Result<(u64, u64, u64), RasterError> {
+    let invalid = |message: &str| RasterError::InvalidImage {
+        index,
+        resource: resource.into(),
+        message: message.into(),
+    };
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        let dimensions = imagesize::blob_size(bytes).map_err(|e| invalid(&e.to_string()))?;
+        let (width, height) = (dimensions.width as u64, dimensions.height as u64);
+        // Read the frame's sampling factors without allocating profiles or codec buffers.
+        let mut offset = 2_usize;
+        while bytes.get(offset) == Some(&0xff) {
+            while bytes.get(offset) == Some(&0xff) {
+                offset += 1;
+            }
+            let marker = *bytes
+                .get(offset)
+                .ok_or_else(|| invalid("truncated JPEG marker"))?;
+            offset += 1;
+            if matches!(marker, 0 | 0xd0..=0xda) {
+                break;
+            }
+            let length = bytes
+                .get(offset..offset + 2)
+                .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+                .ok_or_else(|| invalid("truncated JPEG segment length"))?;
+            let end = offset
+                .checked_add(length)
+                .filter(|end| length >= 2 && *end <= bytes.len())
+                .ok_or_else(|| invalid("truncated JPEG segment body"))?;
+            if matches!(marker, 0xc0 | 0xc2) {
+                let body = &bytes[offset + 2..end];
+                if body.len() < 6
+                    || !matches!(body[5], 1 | 3)
+                    || body.len() != 6 + usize::from(body[5]) * 3
+                {
+                    return Err(invalid("invalid JPEG component header"));
+                }
+                let mut sampling_sum = 0_u64;
+                for component in body[6..].chunks_exact(3) {
+                    let (h, v) = (component[1] >> 4, component[1] & 15);
+                    if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
+                        return Err(invalid("invalid JPEG sampling factors"));
+                    }
+                    sampling_sum += u64::from(h) * u64::from(v);
+                }
+                let transient = jpeg_working_reservation(width, height, sampling_sum)
+                    .ok_or_else(|| invalid("JPEG working-buffer reservation overflow"))?;
+                // Include ICC transform/profile working storage as well as the
+                // orientation copy already covered by the JPEG reservation.
+                let transient = transient
+                    .checked_add(RESOLUTION_FIXED_RESERVATION)
+                    .ok_or_else(|| invalid("JPEG working-buffer reservation overflow"))?;
+                return Ok((width, height, transient));
+            }
+            offset = end;
+        }
+        return Err(invalid("JPEG has no supported frame header"));
+    }
+    let (width, height) = png_dimensions(bytes)
+        .ok_or_else(|| invalid("PNG resource has no valid IHDR dimensions"))?;
+    // Straight pixels, converted/oriented pixels and ancillary decompression.
+    let transient = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(8))
+        .and_then(|bytes| bytes.checked_add(RESOLUTION_FIXED_RESERVATION))
+        .ok_or_else(|| invalid("PNG working-buffer reservation overflow"))?;
+    Ok((width, height, transient))
 }
 
 fn render_first_page_png_impl<'font, 'image>(
@@ -286,6 +503,7 @@ fn render_first_page_png_impl<'font, 'image>(
         &mut fonts,
         &mut images,
         &mut image_budget,
+        None,
     )
 }
 
@@ -297,9 +515,16 @@ fn render_page_png<'font, 'image>(
     fonts: &mut RasterFontCache,
     images: &mut HashMap<String, Arc<Pixmap>>,
     image_budget: &mut ImageBudget,
+    resolution: Option<RasterPageResolution>,
 ) -> Result<Vec<u8>, RasterError> {
-    let width = raster_dimension(page.size.width, page.size.width, page.size.height)?;
-    let height = raster_dimension(page.size.height, page.size.width, page.size.height)?;
+    let (width, height) = if let Some(resolution) = resolution {
+        (resolution.width, resolution.height)
+    } else {
+        (
+            raster_dimension(page.size.width, page.size.width, page.size.height)?,
+            raster_dimension(page.size.height, page.size.width, page.size.height)?,
+        )
+    };
 
     let mut context = RenderContext::new_with(
         width,
@@ -319,6 +544,11 @@ fn render_page_png<'font, 'image>(
         f64::from(width),
         f64::from(height),
     ));
+    if let Some(resolution) = resolution {
+        // Geometry, clipping, glyph sizes/strokes and image paint transforms remain
+        // in the retained logical coordinate system. Apply the native scale once.
+        context.set_transform(Affine::scale(f64::from(resolution.scale)));
+    }
     // Intersect paint geometry, not antialiased masks: multiplying two edge
     // coverages would incorrectly square coverage at the physical page edge.
     let page_rect = KurboRect::new(0.0, 0.0, page.size.width, page.size.height);
@@ -613,6 +843,12 @@ fn render_page_png<'font, 'image>(
     context.flush();
     let mut pixmap = Pixmap::new(width, height);
     context.render_to_pixmap(&mut resources, &mut pixmap);
+    if resolution.is_some() {
+        // Release command/coverage buffers before the PNG codec's working buffers.
+        drop(context);
+        drop(resources);
+        return encode_srgb_page_bounded(pixmap);
+    }
     encode_srgb_page(pixmap).map_err(|error| RasterError::PngEncoding(error.to_string()))
 }
 
@@ -628,6 +864,57 @@ fn encode_srgb_page(pixmap: Pixmap) -> Result<Vec<u8>, png::EncodingError> {
     writer.write_image_data(&bytes)?;
     writer.finish()?;
     Ok(output)
+}
+
+struct BoundedPngOutput {
+    bytes: Vec<u8>,
+    limit: u64,
+}
+
+impl Write for BoundedPngOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let length = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .filter(|length| *length as u64 <= self.limit)
+            .ok_or_else(|| {
+                std::io::Error::other("preview exceeds actual encoded-output byte limit")
+            })?;
+        // Reserve exactly the admitted length before growth; a doubling allocation
+        // would otherwise exceed the advertised output reservation near the cap.
+        self.bytes
+            .try_reserve_exact(length - self.bytes.len())
+            .map_err(std::io::Error::other)?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_srgb_page_bounded(pixmap: Pixmap) -> Result<Vec<u8>, RasterError> {
+    let mut output = BoundedPngOutput {
+        bytes: Vec::new(),
+        limit: RESOLUTION_MAX_OUTPUT_BYTES,
+    };
+    let encode = || -> Result<(), png::EncodingError> {
+        let mut encoder =
+            png::Encoder::new(&mut output, pixmap.width() as u32, pixmap.height() as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+        let mut writer = encoder.write_header()?;
+        let pixels = pixmap.take_unpremultiplied();
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+        writer.write_image_data(&bytes)?;
+        writer.finish()?;
+        Ok(())
+    };
+    encode().map_err(|e| RasterError::PngEncoding(e.to_string()))?;
+    Ok(output.bytes)
 }
 
 fn load_image(
@@ -841,7 +1128,15 @@ fn check_jpeg_working_reservation(
     height: u64,
     sampling_sum: u64,
 ) -> Result<(), &'static str> {
-    let reservation = width
+    let reservation = jpeg_working_reservation(width, height, sampling_sum);
+    if reservation.is_none_or(|bytes| bytes > 256 * 1024 * 1024) {
+        return Err("JPEG codec working-buffer reservation exceeds 256 MiB admission limit");
+    }
+    Ok(())
+}
+
+fn jpeg_working_reservation(width: u64, height: u64, sampling_sum: u64) -> Option<u64> {
+    width
         .div_ceil(8)
         .checked_mul(height.div_ceil(8))
         .and_then(|n| n.checked_mul(128))
@@ -858,11 +1153,7 @@ fn check_jpeg_working_reservation(
                 .checked_mul(8 * 4096)
                 .and_then(|rows| n.checked_add(rows))
         })
-        .and_then(|n| n.checked_add(8 * 1024 * 1024));
-    if reservation.is_none_or(|bytes| bytes > 256 * 1024 * 1024) {
-        return Err("JPEG codec working-buffer reservation exceeds 256 MiB admission limit");
-    }
-    Ok(())
+        .and_then(|n| n.checked_add(8 * 1024 * 1024))
 }
 
 fn load_jpeg(
@@ -1529,6 +1820,213 @@ mod quality_tests {
                 "actual={actual}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn resolution_native_fractional_page_replays_geometry_without_resampling() {
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![rectangle(
+                0.0,
+                4.0,
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+            )],
+        });
+        let retained = scene.clone();
+        let png = render_page_png_with_images_at_resolution(
+            &scene,
+            0,
+            RasterPageResolution {
+                scale: 3,
+                width: 7,
+                height: 11,
+            },
+            |_| None,
+            |_| None,
+        )
+        .unwrap();
+        let image = Pixmap::from_png(Cursor::new(&png)).unwrap();
+        assert_eq!((image.width(), image.height()), (7, 11));
+        near(pixel(&image, 6, 2), [63.75, 63.75, 63.75, 255.0]);
+        near(pixel(&image, 6, 10), [159.375, 159.375, 159.375, 255.0]);
+        assert_eq!(scene, retained);
+        assert_eq!(
+            png,
+            render_page_png_with_images_at_resolution(
+                &scene,
+                0,
+                RasterPageResolution {
+                    scale: 3,
+                    width: 7,
+                    height: 11
+                },
+                |_| None,
+                |_| None,
+            )
+            .unwrap()
+        );
+        let ordinary = Pixmap::from_png(Cursor::new(
+            render_first_page_png(&scene, |_| None).unwrap(),
+        ))
+        .unwrap();
+        assert_ne!(pixel(&image, 6, 2), pixel(&ordinary, 2, 0));
+    }
+
+    #[test]
+    fn resolution_scale_one_preserves_legacy_png_bytes_and_selects_one_page() {
+        let mut scene = DocumentScene::new(Page {
+            size: Size {
+                width: 8.0,
+                height: 4.0,
+            },
+            operations: vec![rectangle(
+                0.25,
+                2.0,
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                },
+            )],
+        });
+        let legacy = render_first_page_png(&scene, |_| None).unwrap();
+        let resolution = RasterPageResolution {
+            scale: 1,
+            width: 8,
+            height: 4,
+        };
+        assert_eq!(
+            legacy,
+            render_page_png_with_images_at_resolution(&scene, 0, resolution, |_| None, |_| None)
+                .unwrap()
+        );
+        scene.pages.push(Page {
+            size: scene.pages[0].size.clone(),
+            operations: vec![],
+        });
+        assert_ne!(
+            legacy,
+            render_page_png_with_images_at_resolution(&scene, 1, resolution, |_| None, |_| None)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn resolution_budget_rejects_before_resource_resolution_or_surface_creation() {
+        let page = Page {
+            size: Size {
+                width: 4000.0,
+                height: 4001.0,
+            },
+            operations: vec![],
+        };
+        let scene = DocumentScene::new(page);
+        assert!(matches!(
+            render_page_png_with_images_at_resolution(
+                &scene,
+                0,
+                RasterPageResolution {
+                    scale: 1,
+                    width: 4000,
+                    height: 4001
+                },
+                |_| panic!("must reject before font resolution"),
+                |_| panic!("must reject before image resolution"),
+            ),
+            Err(RasterError::ResolutionBudget("per-page pixel limit"))
+        ));
+        assert!(resolution_reserve(RESOLUTION_MAX_RASTER_ESTIMATE_BYTES, 0).is_ok());
+        assert!(resolution_reserve(RESOLUTION_MAX_RASTER_ESTIMATE_BYTES, 1).is_err());
+        assert!(resolution_reserve(u64::MAX, 1).is_err());
+        for scale in [0, 5, u32::MAX] {
+            assert!(
+                resolution_surface_reservation(
+                    &scene.pages[0],
+                    RasterPageResolution {
+                        scale,
+                        width: 1,
+                        height: 1
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            resolution_surface_reservation(
+                &scene.pages[0],
+                RasterPageResolution {
+                    scale: 1,
+                    width: 3999,
+                    height: 4001
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn resolution_output_writer_checks_limit_before_vector_growth() {
+        let mut output = BoundedPngOutput {
+            bytes: Vec::new(),
+            limit: 4,
+        };
+        output.write_all(b"1234").unwrap();
+        let capacity = output.bytes.capacity();
+        assert!(output.write_all(b"5").is_err());
+        assert_eq!(output.bytes, b"1234");
+        assert_eq!(output.bytes.capacity(), capacity);
+    }
+
+    #[test]
+    fn resolution_combined_image_estimate_rejects_before_decode() {
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 8.0,
+                height: 4.0,
+            },
+            operations: vec![Operation::Image {
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                resource: "large-header-only".into(),
+                meta: OperationMeta::default(),
+            }],
+        });
+        // 64 million source pixels pass the existing 256 MiB cache limit. The
+        // combined page/cache/codec estimate must reject before this deliberately
+        // incomplete PNG reaches a decoder or allocates its declared pixel arrays.
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend_from_slice(&8000_u32.to_be_bytes());
+        header.extend_from_slice(&8000_u32.to_be_bytes());
+        assert!(ImageBudget::default().check(8000, 8000, 4).is_ok());
+        assert!(matches!(
+            render_page_png_with_images_at_resolution(
+                &scene,
+                0,
+                RasterPageResolution {
+                    scale: 4,
+                    width: 32,
+                    height: 16
+                },
+                |_| panic!("image-only page has no font"),
+                |_| Some(header.as_slice()),
+            ),
+            Err(RasterError::ResolutionBudget(
+                "estimated raster working-byte limit"
+            ))
+        ));
     }
 
     #[test]

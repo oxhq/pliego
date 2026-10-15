@@ -237,6 +237,46 @@ final readonly class Api2InputJob
         }
     }
 
+    /** @internal Attest an existing private root without changing its permissions. */
+    public static function assertPrivateRuntimeRoot(string $path): void
+    {
+        for ($cursor = $path; $cursor !== dirname($cursor); $cursor = dirname($cursor)) {
+            if (is_link($cursor)) {
+                throw new RuntimeException('private runtime root contains a link');
+            }
+        }
+        $root = realpath($path);
+        if ($root === false || !is_dir($root) || dirname($root) === $root || !is_writable($root)) {
+            throw new RuntimeException('runtime root must be a private writable directory');
+        }
+        if (PHP_OS_FAMILY !== 'Windows') {
+            if ((fileperms($root) & 0777) !== 0700) {
+                throw new RuntimeException('Unix runtime root does not have exact mode 0700');
+            }
+
+            return;
+        }
+        $whoami = self::resolveWindowsSystemTool('whoami.exe');
+        $icacls = self::resolveWindowsSystemTool('icacls.exe');
+        $sid = self::windowsUserSid(self::executeWindowsTool([$whoami, '/user', '/fo', 'csv', '/nh'], 'current-user lookup'));
+        $localAccount = preg_match('/\AS-1-5-21-(?:[0-9]+-){3}500\z/D', $sid) === 1
+            && self::windowsTokenHasSid(self::executeWindowsTool([$whoami, '/groups', '/fo', 'csv', '/nh'], 'current-token group lookup'), self::WINDOWS_LOCAL_ACCOUNT_TOKEN_SID);
+        $proofPath = @tempnam(dirname($root), '.pliego-api2-acl-');
+        if (!is_string($proofPath)) {
+            throw new RuntimeException('cannot allocate Windows DACL proof');
+        }
+        try {
+            self::executeWindowsTool([$icacls, $root, '/save', $proofPath, '/q'], 'DACL verification');
+            $proof = @file_get_contents($proofPath);
+            if (!is_string($proof)) {
+                throw new RuntimeException('cannot read Windows DACL proof');
+            }
+            self::validateWindowsOwnerOnlyDacl($proof, $sid, $localAccount);
+        } finally {
+            @unlink($proofPath);
+        }
+    }
+
     /**
      * @return list<array{0: non-empty-list<string>, 1: string}>
      */

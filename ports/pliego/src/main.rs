@@ -378,6 +378,8 @@ enum Command {
     RenderApi2,
     PreviewContractProbe,
     PreviewApi2,
+    PreviewResolutionContractProbe,
+    PreviewResolutionApi2,
     Api2InvocationError(String),
     Render(RenderRequest),
     RenderControlled(RenderRequest),
@@ -406,8 +408,17 @@ fn parse_args(mut args: Vec<OsString>) -> Result<Command, String> {
     if matches!(args.as_slice(), [command] if command == "preview-api2") {
         return Ok(Command::PreviewApi2);
     }
+    if matches!(args.as_slice(), [flag] if flag == "--preview-resolution-contract-probe") {
+        return Ok(Command::PreviewResolutionContractProbe);
+    }
+    if matches!(args.as_slice(), [command] if command == "preview-resolution-api2") {
+        return Ok(Command::PreviewResolutionApi2);
+    }
     if args.first().is_some_and(|argument| {
-        argument == "preview-api2" || argument == "--preview-contract-probe"
+        argument == "preview-api2"
+            || argument == "--preview-contract-probe"
+            || argument == "preview-resolution-api2"
+            || argument == "--preview-resolution-contract-probe"
     }) {
         return Ok(Command::Api2InvocationError(
             "preview capability commands accept no command-line options or paths".into(),
@@ -818,21 +829,35 @@ fn main() -> std::process::ExitCode {
                 api2_invocation_error(&api2::InvocationError::unsupported());
             }
         },
-        Command::PreviewContractProbe | Command::PreviewApi2 => {
+        Command::PreviewContractProbe
+        | Command::PreviewApi2
+        | Command::PreviewResolutionContractProbe
+        | Command::PreviewResolutionApi2 => {
             #[cfg(all(
                 feature = "document-session",
                 not(any(target_os = "android", target_env = "ohos"))
             ))]
             {
                 let mut output = std::io::stdout().lock();
-                let result = if command == Command::PreviewContractProbe {
-                    api2::write_preview_contract_probe(&mut output, SERVO_BASE_SHA)
-                } else {
-                    let mut input = std::io::stdin().lock();
-                    api2::execute_preview(&mut input, SERVO_BASE_SHA).and_then(|bytes| {
-                        output.write_all(&bytes).map_err(|error| error.to_string())?;
-                        output.flush().map_err(|error| error.to_string())
-                    })
+                let result = match command {
+                    Command::PreviewContractProbe => {
+                        api2::write_preview_contract_probe(&mut output, SERVO_BASE_SHA)
+                    },
+                    Command::PreviewResolutionContractProbe => {
+                        api2::write_preview_resolution_contract_probe(&mut output, SERVO_BASE_SHA)
+                    },
+                    _ => {
+                        let mut input = std::io::stdin().lock();
+                        let result = if command == Command::PreviewResolutionApi2 {
+                            api2::execute_preview_resolution(&mut input, SERVO_BASE_SHA)
+                        } else {
+                            api2::execute_preview(&mut input, SERVO_BASE_SHA)
+                        };
+                        result.and_then(|bytes| {
+                            output.write_all(&bytes).map_err(|error| error.to_string())?;
+                            output.flush().map_err(|error| error.to_string())
+                        })
+                    },
                 };
                 match result {
                     Ok(()) => std::process::ExitCode::SUCCESS,
@@ -931,10 +956,10 @@ fn write_render_outcome(
 fn print_help() {
     #[cfg(all(not(feature = "document-session"), feature = "shell-oracle"))]
     println!(
-        "NONPRODUCTION ORACLE BUILD — servoshell is enabled only for explicit parity diagnostics."
+        "NONPRODUCTION ORACLE BUILD ΓÇö servoshell is enabled only for explicit parity diagnostics."
     );
     println!(
-        "Pliego — native document rendering on Servo\nRuntime: {}\n\nUsage:\n  pliego render <document.html> --output <document.pdf> --artifacts <directory> [options]\n  pliego render-controlled <document.html> --output <document.pdf> --artifacts <directory> [options]\n  pliego [options] <document.html>\n  pliego --version\n  pliego --contract-probe\n  pliego render-api2\n  pliego --preview-contract-probe\n  pliego preview-api2\n\nOptions:\n  --locale en-US|es-MX\n  --timezone UTC|PST8PDT\n  --page-size WIDTHxHEIGHT\n  --page-margins TOP,RIGHT,BOTTOM,LEFT\n  --allow-host-fonts          Opt in to observable system-font resolution\n  --allow-partial-scene       Retain diagnostic output (render only; rejected by render-controlled)\n  --allow-http-root URL       Allow GET/HEAD below one explicit http(s) URL root\n  --virtual-resource URL=FILE Serve one exact URL from a host-provided file\n  --asset-manifest FILE       Verify and cache manifest-backed assets locally\n  --resource-timeout-ms MS    Bound controlled network connection time (1..60000)\n\nAPI 2 accepts one canonical JSON request on stdin, resolves its input manifest from the cwd-v1 job root, and writes one terminal result on stdout. The advertised 0.3 tuple is profile-null only; semantic and accessible-PDF profiles remain unadvertised.\n\nThe API 1 render routes remain available as compatibility entry points. The default render route uses the fail-closed controlled transaction. render-controlled remains an explicit alias with narrower syntax: it rejects --allow-partial-scene. Host fonts, partial scenes, network, redirects, and asset caching are disabled by default. Page geometry is expressed in CSS pixels.",
+        "Pliego ΓÇö native document rendering on Servo\nRuntime: {}\n\nUsage:\n  pliego render <document.html> --output <document.pdf> --artifacts <directory> [options]\n  pliego render-controlled <document.html> --output <document.pdf> --artifacts <directory> [options]\n  pliego [options] <document.html>\n  pliego --version\n  pliego --contract-probe\n  pliego render-api2\n  pliego --preview-contract-probe\n  pliego preview-api2\n  pliego --preview-resolution-contract-probe\n  pliego preview-resolution-api2\n\nOptions:\n  --locale en-US|es-MX\n  --timezone UTC|PST8PDT\n  --page-size WIDTHxHEIGHT\n  --page-margins TOP,RIGHT,BOTTOM,LEFT\n  --allow-host-fonts          Opt in to observable system-font resolution\n  --allow-partial-scene       Retain diagnostic output (render only; rejected by render-controlled)\n  --allow-http-root URL       Allow GET/HEAD below one explicit http(s) URL root\n  --virtual-resource URL=FILE Serve one exact URL from a host-provided file\n  --asset-manifest FILE       Verify and cache manifest-backed assets locally\n  --resource-timeout-ms MS    Bound controlled network connection time (1..60000)\n\nAPI 2 accepts one canonical JSON request on stdin, resolves its input manifest from the cwd-v1 job root, and writes one terminal result on stdout. The advertised 0.3 tuple is profile-null only; semantic and accessible-PDF profiles remain unadvertised.\n\nThe API 1 render routes remain available as compatibility entry points. The default render route uses the fail-closed controlled transaction. render-controlled remains an explicit alias with narrower syntax: it rejects --allow-partial-scene. Host fonts, partial scenes, network, redirects, and asset caching are disabled by default. Page geometry is expressed in CSS pixels.",
         active_runtime_name()
     );
 }
@@ -6525,6 +6550,20 @@ mod tests {
     #[test]
     fn api2_selectors_with_extra_arguments_stay_in_api2_invocation_framing() {
         assert_eq!(
+            parse_args(vec![OsString::from("--preview-resolution-contract-probe")]).unwrap(),
+            Command::PreviewResolutionContractProbe
+        );
+        assert_eq!(
+            parse_args(vec![OsString::from("preview-resolution-api2")]).unwrap(),
+            Command::PreviewResolutionApi2
+        );
+        for selector in ["--preview-resolution-contract-probe", "preview-resolution-api2"] {
+            assert!(matches!(
+                parse_args(vec![OsString::from(selector), OsString::from("extra")]),
+                Ok(Command::Api2InvocationError(_))
+            ));
+        }
+        assert_eq!(
             parse_args(vec![OsString::from("--preview-contract-probe")]).unwrap(),
             Command::PreviewContractProbe
         );
@@ -7942,7 +7981,7 @@ mod tests {
         let directory = temporary_artifacts("pliego-data-url");
         let artifacts = SessionArtifacts::create(&directory).unwrap();
         let capture = ResourceCapture::default();
-        let expected = "hello café".as_bytes();
+        let expected = "hello caf├⌐".as_bytes();
         let expected_resource = format!("sha256:{}", sha256_hex(expected));
 
         let percent_encoded = resolve_scene_resource(
