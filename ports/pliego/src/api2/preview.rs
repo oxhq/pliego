@@ -64,7 +64,22 @@ fn valid_digest(value: &str) -> bool {
     })
 }
 fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
-    let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    // Workspace feature unification can enable serde_json's preserve_order.
+    // Preview wire order must not depend on that build feature or insertion order.
+    fn sort_objects(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for child in map.values_mut() {
+                    sort_objects(child);
+                }
+                map.sort_keys();
+            },
+            serde_json::Value::Array(values) => values.iter_mut().for_each(sort_objects),
+            _ => {},
+        }
+    }
+    let mut value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    sort_objects(&mut value);
     serde_json::to_vec(&value).map_err(|e| e.to_string())
 }
 fn parse_request(reader: &mut impl Read) -> Result<PreviewRequest, String> {
@@ -407,6 +422,13 @@ mod tests {
             bundle_sha256: digest(b"bundle"),
         };
         let bytes = canonical(&request).unwrap();
+        assert_eq!(
+            String::from_utf8(bytes.clone()).unwrap(),
+            format!(
+                "{{\"bundle_sha256\":\"{}\",\"schema\":\"pliego.preview-request\",\"version\":1}}",
+                request.bundle_sha256
+            )
+        );
         assert!(parse_request(&mut bytes.as_slice()).is_ok());
         let mut trailing = bytes;
         trailing.push(b'\n');
