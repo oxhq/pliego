@@ -119,6 +119,8 @@ def main():
     parser.add_argument("--pdftoppm", type=Path)
     parser.add_argument("--pdftotext", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--pdf-raster-dpi", type=int, choices=(96, 384), default=96,
+                        help="96: qualification reader pixels; 384: asymmetric coverage diagnostic only")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -127,6 +129,9 @@ def main():
     require(args.proof and args.pdftoppm and args.pdftotext and args.output,
             "proof, --pdftoppm, --pdftotext and fresh --output required")
     require(not args.output.exists() and args.output.parent.is_dir(), "output must be fresh")
+    reference_dir = args.output.parent / (args.output.stem + ".rasters")
+    require(not reference_dir.exists(), "retained reference directory must be fresh")
+    reference_dir.mkdir()
     gate_path = args.proof / "gate.json"
     gate = json.loads(gate_path.read_bytes())
     require(gate["status"] == "passed-bounded-functional-gate", "functional gate did not pass")
@@ -149,23 +154,37 @@ def main():
     require(facts and all(fact in normalized for fact in facts), "authored PDF text facts missing")
     with tempfile.TemporaryDirectory(prefix="pliego-export-raster-") as temporary:
         prefix = Path(temporary) / "page"
-        command = [str(args.pdftoppm), "-r", "96", "-png", str(pdf), str(prefix)]
+        command = [str(args.pdftoppm), "-r", str(args.pdf_raster_dpi), "-png", str(pdf), str(prefix)]
         process = subprocess.run(command, capture_output=True, timeout=60, creationflags=flags)
         require(process.returncode == 0, "independent PDF rasterization failed")
         exports = sorted(Path(temporary).glob("page-*.png"))
         require(len(exports) == len(scene["pages"]) == len(gate["preview"]["receipt"]["pages"]), "page count differs")
         for index, (source_page, export) in enumerate(zip(scene["pages"], exports)):
+            retained_raw = reference_dir / f"page-{index + 1:04}-raw.png"
+            retained_raw.write_bytes(export.read_bytes())
             native_path = args.proof / "review-pages" / f"page-{index + 1:04}.png"
             require(sha(native_path) == gate["preview"]["receipt"]["pages"][index]["sha256"], "native page identity mismatch")
             with Image.open(native_path) as opened, Image.open(export) as rendered:
                 require(opened.width * opened.height <= 4_000_000, "page exceeds comparison budget")
                 native, independent = opened.convert("RGB"), rendered.convert("RGB")
+                if args.pdf_raster_dpi == 384:
+                    # A fixed fourfold coverage oracle avoids PDF-reader device-pixel
+                    # text snapping. This is a separately labelled profile, never a
+                    # replacement for a failed direct-reader result or threshold change.
+                    require(independent.size == (native.width * 4, native.height * 4),
+                            "supersampled reference geometry differs")
+                    independent = independent.resize(native.size, Image.Resampling.BOX)
+                retained_reference = reference_dir / f"page-{index + 1:04}-reference.png"
+                independent.save(retained_reference)
                 box = source_page["size_app_units"]
                 require(native.size == ((box["width"] + 59) // 60, (box["height"] + 59) // 60), "page geometry differs")
                 anchors = gate["expected_pixel_anchors"][str(index + 1)]
                 compared = compare_page(native, independent, source_page, anchors)
                 results.append({"page": index + 1, "native_sha256": sha(native_path),
-                                "export_raster_sha256": sha(export), **compared})
+                                "export_raster_sha256": sha(export),
+                                "raw_reference": str(retained_raw),
+                                "coverage_reference": str(retained_reference),
+                                "coverage_reference_sha256": sha(retained_reference), **compared})
                 for name, changed in mutations(native):
                     rejected = not compare_page(changed, independent, source_page, anchors)["passed"]
                     sensitivity.append({"page": index + 1, "mutation": name, "rejected": rejected})
@@ -175,17 +194,21 @@ def main():
                         rejected = not compare_page(swapped.convert("RGB"), independent, source_page, anchors)["passed"]
                     sensitivity.append({"page": index + 1, "mutation": "swapped-pages", "rejected": rejected})
     report = {"schema": "pliego.preview-export-comparison.v1", "gate_sha256": sha(gate_path),
-              "pdftoppm_sha256": sha(args.pdftoppm), "dpi": 96, "thresholds": {
+              "pdftoppm_sha256": sha(args.pdftoppm), "dpi": 96,
+              "pdf_raster_dpi": args.pdf_raster_dpi,
+              "reference_profile": "direct-reader" if args.pdf_raster_dpi == 96 else "fourfold-area-coverage",
+              "diagnostic_only": args.pdf_raster_dpi != 96,
+              "comparator_sha256": sha(Path(__file__)), "thresholds": {
                   "page_mae": PAGE_MAE, "page_changed_fraction": PAGE_CHANGED_FRACTION,
                   "patch_mae": PATCH_MAE, "patch_changed_fraction": PATCH_CHANGED_FRACTION,
                   "channel_threshold": CHANNEL_THRESHOLD}, "pages": results,
               "sensitivity": sensitivity, "expected_pdf_text": facts,
               "pdftotext_sha256": sha(args.pdftotext),
               "passed": all(page["passed"] for page in results) and all(case["rejected"] for case in sensitivity),
-              "boundary": "Pinned bounded Ahem/color fixture only; not general font or browser parity."}
+              "boundary": "Pinned bounded Ahem/color fixture only; asymmetric coverage is diagnostic evidence and cannot qualify matching preview or general font/browser parity."}
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     require(report["passed"], "native/export comparison failed; report preserved")
-    print("native/frozen-PDF comparison passed")
+    print("native/frozen-PDF " + ("coverage diagnostic" if args.pdf_raster_dpi != 96 else "direct-reader comparison") + " checks passed")
 
 
 if __name__ == "__main__":

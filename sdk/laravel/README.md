@@ -115,6 +115,9 @@ the application's access control; after review, pass `$preview->approve()->resul
 to `storeResult()` or `downloadResult()`. Acknowledgement revalidates the retained
 generation and native PNG receipt. Published v0.3.3 does not advertise this preview
 capability, and native/public-package fidelity qualification remains a separate gate.
+The Windows development workflow passes functional same-PDF checks, while direct
+96-DPI fixture fidelity remains failed. Native pages currently have a bounded
+structural-preview claim.
 
 Retrieve or download the document through the same Laravel disk:
 

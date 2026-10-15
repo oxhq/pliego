@@ -1,6 +1,6 @@
 # ADR 0019: Native preview and review of a retained generation
 
-- Status: Implemented in development; native and product qualification pending
+- Status: Implemented in development; matching-preview fidelity qualification open
 - Date: 2026-10-14
 
 ## Decision
@@ -43,6 +43,16 @@ Native preview and independently rasterized frozen PDF must pass the declared
 fixture geometry/content/pixel checks before callers can claim a matching preview.
 No API 1 structural-preview result establishes that qualification. A PDF reader is
 an independent export oracle, not a substitute for this native product view.
+
+The Windows development binary and locally installed SDK archives pass the bounded
+functional render/review/same-PDF delivery gate. Direct 96-DPI comparison remains
+failed for the initial Ahem fixture and retained normal-font business corpus. A
+fourfold PDF raster reduced by RGB BOX coverage is an explicitly asymmetric
+diagnostic only: its agreement on Ahem does not replace ordinary-view failure or
+qualify matching preview. Preserve all original comparisons and thresholds. A final
+coverage gate would require a fixed symmetric profile, damaged-page sensitivity
+controls and representative native-scale visual checks. Geometry/identity and
+same-PDF delivery are established separately from raster fidelity.
 
 ## SDK and review boundary
 

@@ -56,6 +56,9 @@ The development interface requires an exact matching binary advertising the
 separate `--preview-contract-probe` capability. Published v0.3.3 does not provide
 it. Native compilation, package qualification and the fixture-specific PDF raster
 comparison must pass before this interface is treated as supported matching preview.
+The Windows development workflow passes the functional same-PDF gate, but direct
+96-DPI fixture comparisons currently fail. Treat these pages as bounded structural
+preview; coverage diagnostics do not qualify matching preview.
 
 ```php
 $preview = (new Pliego\Php\PreviewEngine([$binary], $existingPreviewWorkDirectory))
