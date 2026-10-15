@@ -250,6 +250,71 @@ final class PendingDocument
         return new StoredDocument($disk, $path, $result);
     }
 
+    /**
+     * Write one verified snapshot and verify exact readback through the same disk.
+     * After a failed verification, no further storage changes are made; application
+     * recovery owns the object that the initial write may already have changed.
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public function storeVerifiedResult(
+        RenderResult $result,
+        string $path,
+        ?string $disk = null,
+        array $options = [],
+    ): StoredDocument {
+        $disk = $this->storageDisk($path, $disk);
+
+        try {
+            if ($this->filesystems === null) {
+                throw new RuntimeException('Laravel filesystem storage is not available');
+            }
+            $snapshot = $result->verifiedPdfStream();
+            try {
+                $adapter = $this->filesystems->disk($disk);
+                if (! $adapter->writeStream($path, $snapshot, $options)) {
+                    throw new RuntimeException('filesystem write returned false');
+                }
+            } finally {
+                if (is_resource($snapshot)) {
+                    fclose($snapshot);
+                }
+            }
+
+            $readback = $adapter->readStream($path);
+            if (! is_resource($readback) || get_resource_type($readback) !== 'stream') {
+                throw new RuntimeException('filesystem readback did not return a stream');
+            }
+            try {
+                $descriptor = $result->metadata['delivery']['pdf'];
+                $remaining = $descriptor['bytes'];
+                $hash = hash_init('sha256');
+                while ($remaining > 0) {
+                    $chunk = fread($readback, min(65536, $remaining));
+                    if ($chunk === false || $chunk === '') {
+                        throw new RuntimeException('filesystem readback ended before the expected PDF length');
+                    }
+                    $remaining -= strlen($chunk);
+                    hash_update($hash, $chunk);
+                }
+                // Read at most one additional byte; never drain an oversized stream.
+                $extra = fread($readback, 1);
+                if ($extra === false || ($extra === '' && ! feof($readback))) {
+                    throw new RuntimeException('filesystem readback could not establish end of PDF');
+                }
+                if ($extra !== '' || 'sha256:'.hash_final($hash) !== $descriptor['sha256']) {
+                    throw new RuntimeException('filesystem readback does not match the rendered PDF');
+                }
+            } finally {
+                fclose($readback);
+            }
+        } catch (Throwable $error) {
+            throw new DocumentStorageException($disk, $path, $result, $error);
+        }
+
+        return new StoredDocument($disk, $path, $result, readbackVerified: true);
+    }
+
     private function storageDisk(string $path, ?string $disk): string
     {
         if ($path === '' || str_contains($path, "\0")) {

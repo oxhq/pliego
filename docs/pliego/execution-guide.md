@@ -114,6 +114,17 @@ record. Verify durable readback, use unique names and define adapter-specific
 retry/commit/cleanup policy. Local stream success does not establish remote atomicity
 or exactly-once delivery. Missing/pruned evidence must fail rather than rerender.
 
+Use `storeVerifiedResult()` when application success requires a readback check. It
+writes the verified retained PDF snapshot, then reads through that same resolved
+adapter and checks exact byte length and SHA-256. Only successful readback returns
+`StoredDocument::readbackVerified === true`. Existing `storeResult()` retains its
+write-acknowledgment behavior for adapters that cannot provide immediate readback.
+Verification describes the bytes observed through the adapter at that time; it
+does not establish fsync, remote-origin persistence, atomic replacement or future
+immutability. A failed check may leave a written destination. The SDK preserves
+the render result and does not delete, retry or render automatically; applications
+still own unique naming, I/O deadlines and recovery policy.
+
 ## Qualification gates and executable entry points
 
 Use eight capability gates for the bounded MVP: controlled render, canonical closure,
@@ -128,8 +139,9 @@ HTML and PDF/UA are separate denominators.
 | --- | --- |
 | Existing contract | Frozen API 2 accepted/rejected goldens and byte-closure checks. A preview change must preserve the original tuple, framing and artifact grammar. |
 | Native adapter/admission | Focused tests in `ports/pliego/src/api2/artifacts.rs`, `preview.rs` and the raster library. Include unsupported paint/fonts/images, physical clipping, checked preallocation limits and explicit rejection. |
-| SDK integrity | `sdk/php/tests/preview_identity_test.php --transport`, Laravel `storage_test.php` and `download_result_test.php`. Record fake-process scope; these do not establish native parity or native deadlines. |
+| SDK integrity | `sdk/php/tests/preview_identity_test.php --transport`, Laravel `storage_test.php`, `storage_verified_test.php` and `download_result_test.php`. Readback controls include adapters reporting successful writes but returning altered bytes. Record fake-process/adapter scope; these do not establish native parity, native deadlines or remote persistence. |
 | Real workflow | `sdk/laravel/tests/production_review_test.php` on a newly built exact-source native executable, an installed consumer and a fresh evidence directory. Require one original render through replay/review/store/download, exact PDF body/readback hashes, invalidation and tamper rejection. |
+| Retained verified storage | `sdk/laravel/tests/production_verified_storage_test.php` uses a retained production generation, real native replay/review and the installed verified-storage API with a local disk. Require unchanged source closure and PDF, exact readback/download, and no new HTML render. This tests reuse and local adapter observation, not a new render or remote durability. |
 | Real replay corruption | Fresh protected job per baseline/control: same-size PDF/scene/font changes, missing resources, manifest/request hash mismatches, unlisted files, preexisting output and noncanonical/oversized requests. Require bounded nonzero rejection, no success frame/new output and unchanged original inputs. Never corrupt or reuse successful evidence roots. |
 | Export fidelity | `ports/pliego/tests/cairo96/accept.py` implements ADR 0020 using the unchanged local comparator in `check_preview_product.py`. Pin reader/settings/comparator, document facts, physical geometry, actual font support and damaged-page controls. Retain the original failed whole-page checks separately. Passing replay or similar-looking pages are insufficient. |
 | Operation/recovery | Follow [native consumer checks](native-consumer-checks.md), including real deadlines/cancellation, storage/queue recovery and selected concurrency. Native input rejection is not process containment or deadline proof. |

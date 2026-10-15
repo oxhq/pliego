@@ -72,7 +72,7 @@ $stored->renderResult; // retained Pliego render and diagnostic paths
 `store()` renders once and passes a verified PDF snapshot stream to the selected Laravel
 filesystem disk. Omitting `disk` uses the application's configured default disk.
 The render job is retained under the normal success/failure retention policy; it
-is not deleted after the durable write.
+is not deleted after the filesystem write.
 
 To store a result you already rendered, use `storeResult()`:
 
@@ -88,6 +88,28 @@ request builder do not change this result. An altered, missing or pruned PDF fai
 before storage; descriptor-free API 1 results are unsupported by this method.
 Large snapshots spill to temporary disk. Filesystem failures retain the result in
 `DocumentStorageException`.
+
+For storage that must be read back before recording application success, use
+`storeVerifiedResult()` with the reviewed generation:
+
+```php
+$stored = $document->storeVerifiedResult($reviewed->result(), 'invoices/42.pdf', 'private');
+$stored->readbackVerified; // true after exact byte-length and SHA-256 readback
+```
+
+It writes one verified PDF snapshot, resolves the disk once, and checks a readback
+stream from that same adapter. Application reads and hashing process at most the
+expected PDF length plus one byte. PHP buffering or adapter prefetch can perform
+additional transport I/O; application configuration owns adapter I/O timeouts.
+Missing, truncated, changed or oversized data and stream failures
+throw `DocumentStorageException`, retaining the original render result. Streams
+close on success and failure. No render, automatic retry, deletion or compensating
+overwrite occurs. Use application-owned unique names and recovery policy: readback
+verification records the bytes observed then; it does not establish atomic publication,
+remote durability, origin-server reads, future immutability or exactly-once
+delivery. The selected adapter must support immediate readable results; write-only
+or eventually consistent adapters can continue using `storeResult()` and their own
+verification policy. Existing `storeResult()` results have `readbackVerified=false`.
 
 To download the same rendered result, use `downloadResult()`:
 
@@ -246,7 +268,7 @@ identifies process, framing, or artifact-integrity failure. Failed renders never
 publish a delivery PDF.
 
 Catch `Pliego\Laravel\Exception\DocumentStorageException` when rendering succeeds
-but durable storage fails. It preserves the requested disk and path, the original
+but the storage operation fails. It preserves the requested disk and path, the original
 `RenderResult`, and the filesystem exception as its previous error.
 
 Successful jobs are retained for one day and failed jobs for seven days by default.

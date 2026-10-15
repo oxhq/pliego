@@ -12,5 +12,6 @@ final readonly class StoredDocument
         public string $disk,
         public string $path,
         public RenderResult $renderResult,
+        public bool $readbackVerified = false,
     ) {}
 }
