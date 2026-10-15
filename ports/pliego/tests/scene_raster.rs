@@ -655,7 +655,7 @@ fn rejects_missing_and_non_png_image_resources() {
         Err(RasterError::InvalidImage {
             index: 0,
             resource: "sha256:image-fixture".into(),
-            message: "CPU preview supports PNG resources only".into(),
+            message: "CPU preview supports PNG and JPEG resources only".into(),
         })
     );
     assert!(render_image(&image_png()).is_ok());
@@ -929,4 +929,361 @@ fn png_icc_rejects_source_precision_and_color_types_without_supported_conversion
             if message == "ICC PNG preview requires RGB/RGBA8 source pixels")
         );
     }
+}
+
+const JPEG_RGB: &[u8] = include_bytes!("fixtures/jpeg/rgb-444.jpg");
+const JPEG_GRAY: &[u8] = include_bytes!("fixtures/jpeg/gray.jpg");
+const JPEG_RGB_EXPECTED: [[u8; 3]; 4] =
+    [[153, 0, 0], [32, 128, 224], [10, 200, 60], [240, 200, 20]];
+
+fn jpeg_scene(width: f64, height: f64) -> DocumentScene {
+    let mut scene = icc_scene(1);
+    scene.pages[0].size = Size { width, height };
+    let Operation::Image { bounds, .. } = &mut scene.pages[0].operations[0] else {
+        unreachable!()
+    };
+    *bounds = Rect {
+        x: 0.,
+        y: 0.,
+        width,
+        height,
+    };
+    scene
+}
+
+fn jpeg_render(bytes: &[u8], width: f64, height: f64) -> Pixmap {
+    Pixmap::from_png(Cursor::new(
+        render_first_page_png_with_images(&jpeg_scene(width, height), |_| None, |_| Some(bytes))
+            .unwrap(),
+    ))
+    .unwrap()
+}
+
+fn jpeg_segment(jpeg: &[u8], marker: u8, payload: &[u8]) -> Vec<u8> {
+    assert!(payload.len() + 2 <= u16::MAX as usize);
+    let mut output = jpeg[..2].to_vec();
+    output.extend([0xff, marker]);
+    output.extend(((payload.len() + 2) as u16).to_be_bytes());
+    output.extend(payload);
+    output.extend(&jpeg[2..]);
+    output
+}
+
+fn jpeg_icc(jpeg: &[u8], profile: &[u8]) -> Vec<u8> {
+    let mut body = b"ICC_PROFILE\0\x01\x01".to_vec();
+    body.extend(profile);
+    jpeg_segment(jpeg, 0xe2, &body)
+}
+
+fn jpeg_exif(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend(orientation.to_le_bytes());
+    exif.extend([0; 6]);
+    jpeg_segment(jpeg, 0xe1, &exif)
+}
+
+fn assert_jpeg_quadrants(image: &Pixmap, colors: [[u8; 3]; 4], order: [usize; 4], tolerance: i16) {
+    for (i, (x, y)) in [
+        (image.width() / 4, image.height() / 4),
+        (image.width() * 3 / 4, image.height() / 4),
+        (image.width() / 4, image.height() * 3 / 4),
+        (image.width() * 3 / 4, image.height() * 3 / 4),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let offset = (y as usize * image.width() as usize + x as usize) * 4;
+        let actual = &image.data_as_u8_slice()[offset..offset + 4];
+        for c in 0..3 {
+            assert!(
+                (i16::from(actual[c]) - i16::from(colors[order[i]][c])).abs() <= tolerance,
+                "quadrant{i}: {actual:?} != {:?}",
+                colors[order[i]]
+            );
+        }
+        assert_eq!(actual[3], 255);
+    }
+}
+
+#[test]
+fn jpeg_baseline_progressive_subsampling_and_grayscale_are_real_opaque_images() {
+    for bytes in [
+        JPEG_RGB,
+        include_bytes!("fixtures/jpeg/rgb-422.jpg"),
+        include_bytes!("fixtures/jpeg/rgb-420.jpg"),
+        include_bytes!("fixtures/jpeg/rgb-progressive.jpg"),
+    ] {
+        assert_jpeg_quadrants(
+            &jpeg_render(bytes, 32., 16.),
+            JPEG_RGB_EXPECTED,
+            [0, 1, 2, 3],
+            3,
+        );
+    }
+    for bytes in [
+        JPEG_GRAY,
+        include_bytes!("fixtures/jpeg/gray-progressive.jpg"),
+    ] {
+        assert_jpeg_quadrants(
+            &jpeg_render(bytes, 32., 16.),
+            [[32; 3], [128; 3], [192; 3], [240; 3]],
+            [0, 1, 2, 3],
+            1,
+        );
+    }
+}
+
+#[test]
+fn jpeg_exif_all_eight_asymmetric_mappings_and_invalid_fallback() {
+    // Authored visual quadrant permutations, independent of the native mapper.
+    let orders = [
+        [0, 1, 2, 3],
+        [1, 0, 3, 2],
+        [3, 2, 1, 0],
+        [2, 3, 0, 1],
+        [0, 2, 1, 3],
+        [2, 0, 3, 1],
+        [3, 1, 2, 0],
+        [1, 3, 0, 2],
+    ];
+    for (i, order) in orders.into_iter().enumerate() {
+        let source = jpeg_exif(JPEG_RGB, i as u16 + 1);
+        let swapped = i >= 4;
+        let image = jpeg_render(
+            &source,
+            if swapped { 16. } else { 32. },
+            if swapped { 32. } else { 16. },
+        );
+        assert_jpeg_quadrants(&image, JPEG_RGB_EXPECTED, order, 3);
+    }
+    for source in [
+        jpeg_exif(JPEG_RGB, 9),
+        jpeg_segment(JPEG_RGB, 0xe1, b"Exif\0\0broken"),
+    ] {
+        assert_eq!(
+            jpeg_render(&source, 32., 16.).data_as_u8_slice(),
+            jpeg_render(JPEG_RGB, 32., 16.).data_as_u8_slice()
+        );
+    }
+}
+
+#[test]
+fn jpeg_icc_rgb_swap_identity_and_linear_grayscale_convert_to_srgb() {
+    let swapped = jpeg_icc(JPEG_RGB, SWAPPED_ICC);
+    let colors = JPEG_RGB_EXPECTED.map(|[r, g, b]| [g, r, b]);
+    assert_jpeg_quadrants(&jpeg_render(&swapped, 32., 16.), colors, [0, 1, 2, 3], 3);
+    let identity = jpeg_icc(
+        JPEG_RGB,
+        &moxcms::ColorProfile::new_srgb().encode().unwrap(),
+    );
+    assert_jpeg_quadrants(
+        &jpeg_render(&identity, 32., 16.),
+        JPEG_RGB_EXPECTED,
+        [0, 1, 2, 3],
+        3,
+    );
+    let gray = jpeg_icc(
+        JPEG_GRAY,
+        &moxcms::ColorProfile::new_gray_with_gamma(1.)
+            .encode()
+            .unwrap(),
+    );
+    // IEC sRGB transfer of known linear gray values, rounded to byte samples.
+    let colors = [32., 128., 192., 240.].map(|v: f64| {
+        let linear = v / 255.;
+        let srgb = if linear <= 0.0031308 {
+            12.92 * linear
+        } else {
+            1.055 * linear.powf(1. / 2.4) - 0.055
+        };
+        [(srgb * 255.).round() as u8; 3]
+    });
+    assert_jpeg_quadrants(&jpeg_render(&gray, 32., 16.), colors, [0, 1, 2, 3], 2);
+}
+
+#[test]
+fn jpeg_shared_cache_integer_scale_and_paint_order_preserve_scene() {
+    let mut scene = jpeg_scene(68., 52.);
+    let Operation::Image { bounds, .. } = &mut scene.pages[0].operations[0] else {
+        unreachable!()
+    };
+    *bounds = Rect {
+        x: 2.,
+        y: 1.,
+        width: 64.,
+        height: 48.,
+    };
+    scene.pages[0].operations.push(Operation::Path {
+        bounds: Rect {
+            x: 3.,
+            y: 2.,
+            width: 2.,
+            height: 2.,
+        },
+        data: "M3 2H5V4H3Z".into(),
+        fill: Some(Color {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 1.,
+        }),
+        fill_rule: FillRule::NonZero,
+        stroke: None,
+        meta: OperationMeta::default(),
+    });
+    scene.pages.push(scene.pages[0].clone());
+    let mut calls = 0;
+    let pages = render_pages_png_with_images(
+        &scene,
+        |_| None,
+        |_| {
+            calls += 1;
+            Some(JPEG_RGB)
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(pages[0], pages[1]);
+    let image = Pixmap::from_png(Cursor::new(&pages[0])).unwrap();
+    let pixel = |x: usize, y: usize| &image.data_as_u8_slice()[(y * 68 + x) * 4..][..4];
+    assert_eq!(pixel(3, 2), [0, 0, 0, 255]);
+    assert_eq!(pixel(0, 0), [255, 255, 255, 255]);
+    for (x, y, color) in [
+        (18, 13, JPEG_RGB_EXPECTED[0]),
+        (50, 13, JPEG_RGB_EXPECTED[1]),
+        (18, 37, JPEG_RGB_EXPECTED[2]),
+        (50, 37, JPEG_RGB_EXPECTED[3]),
+    ] {
+        for c in 0..3 {
+            assert!((i16::from(pixel(x, y)[c]) - i16::from(color[c])).abs() <= 3);
+        }
+    }
+}
+
+#[test]
+fn jpeg_fractional_placement_clipping_retains_original_sampling_transform() {
+    let original = jpeg_render(JPEG_RGB, 32., 16.);
+    let mut scene = jpeg_scene(39.75, 31.5);
+    let Operation::Image { bounds, .. } = &mut scene.pages[0].operations[0] else {
+        unreachable!()
+    };
+    *bounds = Rect {
+        x: 4.5,
+        y: 2.25,
+        width: 64.,
+        height: 48.,
+    };
+    let image = Pixmap::from_png(Cursor::new(
+        render_first_page_png_with_images(&scene, |_| None, |_| Some(JPEG_RGB)).unwrap(),
+    ))
+    .unwrap();
+    for y in 0..32usize {
+        for x in 0..40usize {
+            let sy = (((y as f64 + 0.5 - 2.25) * 16. / 48.).floor() as i32).clamp(0, 15) as usize;
+            let sx = (((x as f64 + 0.5 - 4.5) * 32. / 64.).floor() as i32).clamp(0, 31) as usize;
+            // Intersect original positive destination bounds with the exact
+            // fractional physical page, while sampling in the original bounds.
+            let coverage_x = ((x as f64 + 1.).min(39.75) - (x as f64).max(4.5)).clamp(0., 1.);
+            let coverage_y = ((y as f64 + 1.).min(31.5) - (y as f64).max(2.25)).clamp(0., 1.);
+            let coverage = coverage_x * coverage_y;
+            for c in 0..3 {
+                let expected = original.data_as_u8_slice()[(sy * 32 + sx) * 4 + c] as f64
+                    * coverage
+                    + 255. * (1. - coverage);
+                assert!(
+                    (image.data_as_u8_slice()[(y * 40 + x) * 4 + c] as f64 - expected).abs() <= 1.,
+                    "pixel{x},{y} channel{c}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn jpeg_malformed_icc_sequences_precision_cmyk_and_truncation_fail_before_output() {
+    let mut incomplete = b"ICC_PROFILE\0\x01\x02".to_vec();
+    incomplete.extend(SWAPPED_ICC);
+    let mut duplicate = b"ICC_PROFILE\0\x01\x01".to_vec();
+    duplicate.extend(SWAPPED_ICC);
+    let duplicate = jpeg_segment(&jpeg_segment(JPEG_RGB, 0xe2, &duplicate), 0xe2, &duplicate);
+    let mut precision = JPEG_RGB.to_vec();
+    let sof = precision
+        .windows(2)
+        .position(|x| x == [0xff, 0xc0])
+        .unwrap();
+    precision[sof + 4] = 12;
+    for source in [
+        jpeg_icc(JPEG_RGB, b"not ICC"),
+        jpeg_segment(JPEG_RGB, 0xe2, &incomplete),
+        duplicate,
+        precision,
+        include_bytes!("fixtures/jpeg/cmyk.jpg").to_vec(),
+        JPEG_RGB[..JPEG_RGB.len() - 2].to_vec(),
+    ] {
+        assert!(matches!(
+            render_first_page_png_with_images(&jpeg_scene(32., 16.), |_| None, |_| Some(&source)),
+            Err(RasterError::InvalidImage { .. })
+        ));
+    }
+    assert!(
+        render_first_page_png_with_images(&jpeg_scene(32., 16.), |_| None, |_| Some(JPEG_RGB))
+            .is_ok()
+    );
+}
+
+#[test]
+fn jpeg_declared_dimension_budget_rejects_before_entropy_decode() {
+    let mut source = JPEG_RGB.to_vec();
+    let sof = source.windows(2).position(|x| x == [0xff, 0xc0]).unwrap();
+    source[sof + 7..sof + 9].copy_from_slice(&16_385u16.to_be_bytes());
+    assert!(matches!(
+        render_first_page_png_with_images(&jpeg_scene(32., 16.), |_| None, |_| Some(&source)),
+        Err(RasterError::ImageLimitExceeded {
+            limit: ImageLimit::DeclaredWidth,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn jpeg_icc_segment_and_profile_budgets_reject_before_metadata_growth() {
+    // Tiny APP2 bodies cannot force unbounded tuple allocation.
+    let mut segments = JPEG_RGB.to_vec();
+    for _ in 0..256 {
+        segments = jpeg_segment(&segments, 0xe2, b"ICC_PROFILE\0\x01\xff");
+    }
+    assert!(
+        matches!(render_first_page_png_with_images(&jpeg_scene(32.,16.), |_|None, |_|Some(&segments)),
+        Err(RasterError::InvalidImage { message, .. }) if message == "JPEG ICC exceeds 254-segment admission limit")
+    );
+    // A valid padded profile isolates the aggregate admission bound. JPEG APP2
+    // payloads are individually bounded by the format's 16-bit segment length.
+    let mut profile = SWAPPED_ICC.to_vec();
+    profile.resize(4 * 1024 * 1024 + 4, 0);
+    let length = profile.len() as u32;
+    profile[..4].copy_from_slice(&length.to_be_bytes());
+    let parts: Vec<_> = profile.chunks(60_000).collect();
+    let mut source = JPEG_RGB.to_vec();
+    for (i, part) in parts.iter().enumerate() {
+        let mut body = b"ICC_PROFILE\0".to_vec();
+        body.extend([i as u8 + 1, parts.len() as u8]);
+        body.extend(*part);
+        source = jpeg_segment(&source, 0xe2, &body);
+    }
+    assert!(
+        matches!(render_first_page_png_with_images(&jpeg_scene(32.,16.), |_|None, |_|Some(&source)),
+        Err(RasterError::InvalidImage { message, .. }) if message == "JPEG ICC profile exceeds 4 MiB admission limit")
+    );
+}
+
+#[test]
+fn jpeg_codec_working_policy_rejects_large_coefficients_before_decode() {
+    let mut source = JPEG_RGB.to_vec();
+    let sof = source.windows(2).position(|x| x == [0xff, 0xc0]).unwrap();
+    source[sof + 5..sof + 7].copy_from_slice(&8000u16.to_be_bytes());
+    source[sof + 7..sof + 9].copy_from_slice(&8000u16.to_be_bytes());
+    assert!(
+        matches!(render_first_page_png_with_images(&jpeg_scene(32.,16.), |_|None, |_|Some(&source)),
+        Err(RasterError::InvalidImage {message,..}) if message == "JPEG codec working-buffer reservation exceeds 256 MiB admission limit")
+    );
 }

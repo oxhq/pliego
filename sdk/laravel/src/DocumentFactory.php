@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Pliego\Laravel;
 
+use Closure;
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Contracts\View\Factory as ViewFactory;
 use Pliego\Php\DocumentEngine;
+use Pliego\Php\PreviewEngine;
+use Pliego\Php\PreviewResult;
 use Pliego\Php\RenderOptions;
+use Pliego\Php\RenderResult;
+use RuntimeException;
 
 final readonly class DocumentFactory
 {
@@ -17,6 +22,7 @@ final readonly class DocumentFactory
         private RenderOptions $defaults,
         private ?FilesystemFactory $filesystems = null,
         private ?string $defaultStorageDisk = null,
+        private PreviewEngine|Closure|null $previewEngine = null,
     ) {}
 
     /**
@@ -32,6 +38,19 @@ final readonly class DocumentFactory
             $data,
             $this->filesystems,
             $this->defaultStorageDisk,
+            $this->previewEngine,
         );
+    }
+
+    /** Replay an explicit retained generation without rendering a view. */
+    public function previewResult(RenderResult $result): PreviewResult
+    {
+        if ($this->previewEngine === null) {
+            throw new RuntimeException('Pliego preview engine is not configured');
+        }
+
+        $engine = $this->previewEngine instanceof Closure ? ($this->previewEngine)() : $this->previewEngine;
+
+        return $engine->preview($result);
     }
 }

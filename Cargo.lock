@@ -6643,6 +6643,7 @@ dependencies = [
  "url",
  "vello_cpu 0.0.9",
  "windows-sys 0.61.2",
+ "zune-jpeg",
 ]
 
 [[package]]

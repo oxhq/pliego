@@ -20,6 +20,7 @@ use url::Url;
 use vello_cpu::kurbo::{BezPath, PathEl};
 
 use crate::image_limits::{ImageBudget, ImageLimitExceeded, check_encoded_bytes};
+use crate::image_orientation::{jpeg_orientation, normalized_transform};
 use crate::{Color, DocumentScene, FillRule, ImageLimit, Operation};
 
 const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
@@ -227,7 +228,7 @@ pub fn render_document_pdf<'font, 'image>(
     settings.enable_tagging = false;
     let mut document = Document::new_with(settings);
     let mut fonts = HashMap::<String, (Font, bool)>::new();
-    let mut images = HashMap::<String, Image>::new();
+    let mut images = HashMap::<String, (Image, image::metadata::Orientation)>::new();
     let mut image_budget = ImageBudget::default();
     for source_page in &scene.pages {
         let width = pdf_length(source_page.size.width, "page.width")?;
@@ -377,11 +378,26 @@ pub fn render_document_pdf<'font, 'image>(
                             operation: operation_index,
                             kind: "image",
                         })?;
-                        surface.push_transform(&Transform::from_translate(
-                            pdf_length(bounds.x, "image.x")?,
-                            pdf_length(bounds.y, "image.y")?,
-                        ));
-                        surface.draw_image(images[resource].clone(), size);
+                        let (image, orientation) = &images[resource];
+                        let x = pdf_length(bounds.x, "image.x")?;
+                        let y = pdf_length(bounds.y, "image.y")?;
+                        if *orientation == image::metadata::Orientation::NoTransforms {
+                            surface.push_transform(&Transform::from_translate(x, y));
+                            surface.draw_image(image.clone(), size);
+                        } else {
+                            let [a, b, c, d, e, f] = normalized_transform(*orientation);
+                            let width = pdf_length(bounds.width, "image.width")?;
+                            let height = pdf_length(bounds.height, "image.height")?;
+                            surface.push_transform(&Transform::from_row(
+                                width * a,
+                                height * b,
+                                width * c,
+                                height * d,
+                                x + width * e,
+                                y + height * f,
+                            ));
+                            surface.draw_image(image.clone(), PdfSize::from_wh(1., 1.).unwrap());
+                        }
                         surface.pop();
                     },
                     Operation::Link { bounds, target, .. } => {
@@ -440,8 +456,8 @@ fn pdf_text_ranges(
                 .text_range
                 .ok_or(PdfError::MissingTextMapping { operation, glyph })?;
             let range = usize::try_from(range.start)
-                .map_err(|_| PdfError::InvalidTextMapping { operation, glyph })?..
-                usize::try_from(range.end)
+                .map_err(|_| PdfError::InvalidTextMapping { operation, glyph })?
+                ..usize::try_from(range.end)
                     .map_err(|_| PdfError::InvalidTextMapping { operation, glyph })?;
             let start = graphemes
                 .iter()
@@ -458,12 +474,12 @@ fn pdf_text_ranges(
         })
         .collect::<Result<Vec<_>, PdfError>>()?;
     // Poppler ignores ReversedChars, so a visual-order RTL run needs one logical ActualText span.
-    if let (Some(first), Some(last)) = (expanded.first(), expanded.last()) &&
-        expanded.len() > 1 &&
-        expanded
+    if let (Some(first), Some(last)) = (expanded.first(), expanded.last())
+        && expanded.len() > 1
+        && expanded
             .windows(2)
-            .all(|ranges| ranges[0].start >= ranges[1].start) &&
-        first.start > last.start
+            .all(|ranges| ranges[0].start >= ranges[1].start)
+        && first.start > last.start
     {
         return Ok(vec![0..text.len(); expanded.len()]);
     }
@@ -472,8 +488,8 @@ fn pdf_text_ranges(
     sorted.sort_by_key(|range| range.start);
     let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
     for range in sorted {
-        if let Some(group) = groups.last_mut() &&
-            range.start < group.end
+        if let Some(group) = groups.last_mut()
+            && range.start < group.end
         {
             group.end = group.end.max(range.end);
         } else {
@@ -514,10 +530,10 @@ fn validate_text_mappings(scene: &DocumentScene) -> Result<(), PdfError> {
                         glyph: glyph_index,
                     });
                 };
-                if start >= end ||
-                    end > text.len() ||
-                    !text.is_char_boundary(start) ||
-                    !text.is_char_boundary(end)
+                if start >= end
+                    || end > text.len()
+                    || !text.is_char_boundary(start)
+                    || !text.is_char_boundary(end)
                 {
                     return Err(PdfError::InvalidTextMapping {
                         operation: operation_index,
@@ -565,7 +581,7 @@ fn load_image(
     resource_id: &str,
     bytes: &[u8],
     image_budget: &mut ImageBudget,
-) -> Result<Image, PdfError> {
+) -> Result<(Image, image::metadata::Orientation), PdfError> {
     check_encoded_bytes(bytes.len()).map_err(|error| image_limit_error(resource_id, error))?;
     let png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
     let jpeg = bytes.starts_with(b"\xff\xd8\xff");
@@ -597,6 +613,14 @@ fn load_image(
         )
         .map_err(|error| image_limit_error(resource_id, error))?;
 
+    let orientation = if jpeg {
+        jpeg_orientation(bytes).map_err(|message| PdfError::InvalidImage {
+            resource: resource_id.into(),
+            message,
+        })?
+    } else {
+        image::metadata::Orientation::NoTransforms
+    };
     let data = Data::from(bytes.to_vec());
     let result = if png {
         Image::from_png(data, false)
@@ -617,7 +641,7 @@ fn load_image(
         message,
     })?;
     image_budget.commit(charge);
-    Ok(image)
+    Ok((image, orientation))
 }
 
 fn image_limit_error(resource: &str, error: ImageLimitExceeded) -> PdfError {

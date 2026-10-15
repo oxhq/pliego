@@ -30,6 +30,100 @@ const BOLD_FONT_ID: &str = "sha256:dejavu-sans-synthetic-bold-fixture";
 const DEVANAGARI_FONT_ID: &str = "sha256:noto-sans-devanagari-fixture";
 const IMAGE_ID: &str = "sha256:image-fixture";
 
+const JPEG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/wpt/tests/images/computer.jpg"
+));
+
+fn jpeg_with_orientation(value: u8) -> Vec<u8> {
+    // A single little-endian IFD0 Orientation SHORT, prepended to an existing
+    // JPEG without changing its original encoded image or any other metadata.
+    let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend_from_slice(&u16::from(value).to_le_bytes());
+    exif.extend_from_slice(&[0; 6]);
+    let mut jpeg = JPEG[..2].to_vec();
+    jpeg.extend_from_slice(b"\xff\xe1");
+    jpeg.extend_from_slice(&u16::try_from(exif.len() + 2).unwrap().to_be_bytes());
+    jpeg.extend_from_slice(&exif);
+    jpeg.extend_from_slice(&JPEG[2..]);
+    jpeg
+}
+
+#[test]
+fn retained_jpeg_exif_controls_pdf_paint_without_reencoding_or_changing_bounds() {
+    let expected_matrices = [
+        // Final PDF coordinates include Krilla's 150pt page-height Y flip
+        // and the image XObject's unit-square Y flip. Krilla combines these
+        // with our destination transform into a single emitted matrix.
+        "60 0 0 30 9 102 cm",
+        "-60 0 0 30 69 102 cm",
+        "-60 0 0 -30 69 132 cm",
+        "60 0 0 -30 9 132 cm",
+        "0 -30 -60 0 69 132 cm",
+        "0 -30 60 0 9 132 cm",
+        "0 30 60 0 9 102 cm",
+        "0 30 -60 0 69 102 cm",
+    ];
+    for exif in 1..=8 {
+        let jpeg = jpeg_with_orientation(exif);
+        assert_eq!(
+            pliego::image_orientation::jpeg_orientation(&jpeg).unwrap(),
+            image::metadata::Orientation::from_exif(exif).unwrap(),
+        );
+        let mut source = image_only_scene();
+        if let Operation::Image { bounds, .. } = &mut source.pages[0].operations[0] {
+            *bounds = Rect {
+                x: 12.,
+                y: 24.,
+                width: 80.,
+                height: 40.,
+            };
+        }
+        let before = source.clone();
+        let pdf = render_document_pdf(&source, |_| None, |_| Some(jpeg.as_slice())).unwrap();
+        assert_eq!(source, before);
+        assert!(
+            contains(&pdf, &jpeg),
+            "EXIF {exif}: original DCT bytes must survive"
+        );
+        let streams = decoded_streams(&pdf);
+        assert!(
+            streams.iter().any(|stream| contains(
+                stream,
+                expected_matrices[usize::from(exif - 1)].as_bytes()
+            )),
+            "EXIF {exif}: expected oriented destination matrix {}; actual image content: {:?}",
+            expected_matrices[usize::from(exif - 1)],
+            streams
+                .iter()
+                .filter(|stream| contains(stream, b" Do"))
+                .map(|stream| String::from_utf8_lossy(stream))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn absent_or_invalid_exif_uses_servo_identity_fallback() {
+    use image::metadata::Orientation;
+    assert_eq!(
+        pliego::image_orientation::jpeg_orientation(JPEG).unwrap(),
+        Orientation::NoTransforms
+    );
+    for invalid in [0, 9, u8::MAX] {
+        assert_eq!(
+            pliego::image_orientation::jpeg_orientation(&jpeg_with_orientation(invalid)).unwrap(),
+            Orientation::NoTransforms
+        );
+    }
+    let mut malformed = jpeg_with_orientation(6);
+    malformed[16..20].copy_from_slice(&[255; 4]); // Invalid TIFF IFD offset.
+    assert_eq!(
+        pliego::image_orientation::jpeg_orientation(&malformed).unwrap(),
+        Orientation::NoTransforms
+    );
+}
+
 fn scene() -> DocumentScene {
     DocumentScene::new(Page {
         size: Size {

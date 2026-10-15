@@ -486,7 +486,7 @@ pub(crate) fn render_profile_null_preview(
         .map_err(|error| ArtifactError::new(format!("cannot decode preview geometry: {error}")))?;
     check_preview_geometry_budget(public.pages.iter().map(|page| page.size_app_units))?;
     // Reject unsupported content before rendering any page. Never substitute the default
-    // instance for retained variation coordinates or silently omit a non-PNG image.
+    // instance for retained variation coordinates or silently omit an unsupported image.
     for binding in input.fonts.values() {
         if !binding.variations.is_empty() {
             return Err(ArtifactError::new(
@@ -495,9 +495,11 @@ pub(crate) fn render_profile_null_preview(
         }
     }
     for resource in encoded.resources.values() {
-        if resource.media_type != FONT_MEDIA_TYPE && resource.media_type != "image/png" {
+        if resource.media_type != FONT_MEDIA_TYPE
+            && !matches!(resource.media_type, "image/png" | "image/jpeg")
+        {
             return Err(ArtifactError::new(format!(
-                "canonical scene preview requires PNG images, found {}",
+                "canonical scene preview requires PNG or JPEG images, found {}",
                 resource.media_type
             )));
         }
@@ -2079,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_adapter_rejects_variations_and_non_png_images_before_painting() {
+    fn preview_adapter_rejects_variations_and_unsupported_images_before_painting() {
         let mut varied = renderable_encoded_scene();
         let mut public: PublicDocumentScene = serde_json::from_slice(&varied.bytes).unwrap();
         let PublicOperation::Text { font, .. } = &mut public.pages[0].operations[0] else {
@@ -2097,9 +2099,9 @@ mod tests {
                 .contains("does not support nonempty font variations")
         );
 
-        let mut jpeg = renderable_encoded_scene();
-        let mut public: PublicDocumentScene = serde_json::from_slice(&jpeg.bytes).unwrap();
-        let bytes = b"\xff\xd8\xffjpeg";
+        let mut gif = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&gif.bytes).unwrap();
+        let bytes = b"GIF89aunsupported";
         let identity = content_address(bytes);
         let PublicOperation::Image {
             resource,
@@ -2110,22 +2112,47 @@ mod tests {
             unreachable!();
         };
         *resource = identity.clone();
-        *media_type = PublicImageMediaType::Jpeg;
-        jpeg.resources.remove(IMAGE_RESOURCE);
-        jpeg.resources.insert(
+        *media_type = PublicImageMediaType::Gif;
+        gif.resources.remove(IMAGE_RESOURCE);
+        gif.resources.insert(
             identity,
             EncodedResource {
-                media_type: "image/jpeg",
+                media_type: "image/gif",
                 bytes: bytes.to_vec(),
             },
         );
-        replace_public_scene(&mut jpeg, &public);
+        replace_public_scene(&mut gif, &public);
         assert!(
-            render_profile_null_preview(&jpeg)
+            render_profile_null_preview(&gif)
                 .unwrap_err()
                 .to_string()
-                .contains("requires PNG images, found image/jpeg")
+                .contains("requires PNG or JPEG images, found image/gif")
         );
+    }
+
+    #[test]
+    fn preview_adapter_accepts_canonical_jpeg_and_preserves_exact_resource_authority() {
+        let mut encoded = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        let bytes = include_bytes!("../../tests/fixtures/jpeg/rgb-444.jpg");
+        let identity = content_address(bytes);
+        let PublicOperation::Image { resource, media_type, .. } = &mut public.pages[0].operations[2]
+        else { unreachable!() };
+        *resource = identity.clone();
+        *media_type = PublicImageMediaType::Jpeg;
+        encoded.resources.remove(IMAGE_RESOURCE);
+        encoded.resources.insert(identity.clone(), EncodedResource {
+            media_type: "image/jpeg", bytes: bytes.to_vec(),
+        });
+        replace_public_scene(&mut encoded, &public);
+        let retained = encoded.clone();
+        let pages = render_profile_null_preview(&encoded).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages, render_profile_null_preview(&encoded).unwrap());
+        assert_eq!(encoded, retained);
+        encoded.resources.get_mut(&identity).unwrap().bytes.push(0);
+        assert!(render_profile_null_preview(&encoded).unwrap_err().to_string()
+            .contains("does not match retained bytes"));
     }
 
     #[test]

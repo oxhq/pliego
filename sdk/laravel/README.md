@@ -131,8 +131,30 @@ Each call creates a separate snapshot. The existing `download()` method keeps it
 `BinaryFileResponse` behavior and performs its own render. These methods do not
 themselves provide a preview or prove preview/PDF fidelity.
 
-The development native preview workflow uses the PHP `PreviewEngine` with a
-separately qualified matching binary. Serve `pageBytes(1)` as `image/png` under
+The development native preview workflow requires a separately qualified matching
+binary. Laravel resolves its `PreviewEngine` lazily from that same managed runtime:
+
+```php
+$document = Document::view('invoice', ['rows' => $rows]);
+$result = $document->render();
+$preview = $document->previewResult($result);
+// The factory also accepts an explicit retained result:
+// app(Pliego\Laravel\DocumentFactory::class)->previewResult($result);
+$html = Pliego\Php\PreviewViewer::html($preview, 'Invoice preview');
+return response($html)->header('Cache-Control', 'private, no-store');
+```
+
+Place the route behind application access control. The viewer shows verified native
+pages with navigation, zoom and canonical links; it does not approve them. The
+application records the user's explicit review action separately. Configure
+`PLIEGO_PREVIEW_WORK_DIR` and `PLIEGO_PREVIEW_TIMEOUT_SECONDS` (default 180 seconds)
+independently of render settings. The application provisions the work directory's
+parent; an absent preview directory is created privately on first preview use.
+Unused preview configuration does not affect ordinary rendering. Manual factory
+constructors can pass a `PreviewEngine` as their final optional argument.
+
+`previewResult()` always replays the supplied retained result, ignoring mutable
+builder settings and performing no new render. Serve `pageBytes(1)` as `image/png` under
 the application's access control; after review, pass `$preview->approve()->result()`
 to `storeResult()` or `downloadResult()`. Acknowledgement revalidates the retained
 generation and native PNG receipt. Published v0.3.3 does not advertise this preview
@@ -153,7 +175,7 @@ failures remain retained evidence rather than being renamed as passes.
 The product view stays a native raster of the retained canonical scene. Cairo is
 an independent qualification reference for the frozen PDF, not a runtime dependency
 or a PDF-derived replacement view. The API 2 tuple and separate preview protocol
-are unchanged. Wider runtime PNG/paint admission remains structural outside the
+are unchanged. Wider runtime image/paint admission remains structural outside the
 profile's fail-closed acceptance boundary.
 
 Retrieve or download the document through the same Laravel disk:

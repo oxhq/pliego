@@ -446,7 +446,7 @@ fn render_page_png<'font, 'image>(
                         .ok_or_else(|| RasterError::MissingImage(resource.clone()))?;
                     images.insert(
                         resource.clone(),
-                        load_png(index, resource, bytes, image_budget)?,
+                        load_image(index, resource, bytes, image_budget)?,
                     );
                 }
                 let image = images[resource].clone();
@@ -493,6 +493,18 @@ fn encode_srgb_page(pixmap: Pixmap) -> Result<Vec<u8>, png::EncodingError> {
     Ok(output)
 }
 
+fn load_image(
+    index: usize,
+    resource: &str,
+    bytes: &[u8],
+    image_budget: &mut ImageBudget,
+) -> Result<Arc<Pixmap>, RasterError> {
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        return load_jpeg(index, resource, bytes, image_budget);
+    }
+    load_png(index, resource, bytes, image_budget)
+}
+
 fn load_png(
     index: usize,
     resource: &str,
@@ -504,7 +516,7 @@ fn load_png(
         return Err(RasterError::InvalidImage {
             index,
             resource: resource.into(),
-            message: "CPU preview supports PNG resources only".into(),
+            message: "CPU preview supports PNG and JPEG resources only".into(),
         });
     }
     let (width, height) = png_dimensions(bytes).ok_or_else(|| RasterError::InvalidImage {
@@ -527,6 +539,366 @@ fn load_png(
     };
     image_budget.commit(charge);
     Ok(Arc::new(pixmap))
+}
+
+// JPEG metadata is interpreted from framed markers, never arbitrary byte searches.
+// ICC APP2 chunks must form one complete, unique, bounded ordered sequence.
+fn jpeg_profile(
+    index: usize,
+    resource: &str,
+    bytes: &[u8],
+) -> Result<Option<Vec<u8>>, RasterError> {
+    let invalid = |message: &str| RasterError::InvalidImage {
+        index,
+        resource: resource.into(),
+        message: message.into(),
+    };
+    let mut offset = 2_usize;
+    let mut chunks = Vec::new();
+    let mut seen = [false; 256];
+    let mut declared_count = None;
+    let mut profile_bytes = 0_usize;
+    let mut scans = 0;
+    let mut ended = false;
+    let mut frame_seen = false;
+    while offset < bytes.len() {
+        if bytes[offset] != 0xff {
+            return Err(invalid("invalid JPEG marker framing"));
+        }
+        while bytes.get(offset) == Some(&0xff) {
+            offset += 1;
+        }
+        let marker = *bytes
+            .get(offset)
+            .ok_or_else(|| invalid("truncated JPEG marker"))?;
+        offset += 1;
+        if marker == 0xd9 {
+            ended = true;
+            break;
+        }
+        if marker == 0xd8 || marker == 0 || matches!(marker, 0xd0..=0xd7) {
+            return Err(invalid("unexpected JPEG standalone marker"));
+        }
+        let length_bytes = bytes
+            .get(offset..offset + 2)
+            .ok_or_else(|| invalid("truncated JPEG segment length"))?;
+        let length = u16::from_be_bytes(length_bytes.try_into().unwrap()) as usize;
+        let end = offset
+            .checked_add(length)
+            .filter(|end| length >= 2 && *end <= bytes.len())
+            .ok_or_else(|| invalid("truncated JPEG segment body"))?;
+        let body = &bytes[offset + 2..end];
+        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
+            if !matches!(marker, 0xc0 | 0xc2) || body.first() != Some(&8) {
+                return Err(invalid(
+                    "JPEG preview requires 8-bit baseline or progressive Huffman coding",
+                ));
+            }
+            if frame_seen || body.len() < 6 {
+                return Err(invalid("invalid JPEG frame header"));
+            }
+            frame_seen = true;
+            let components = usize::from(body[5]);
+            if !matches!(components, 1 | 3) {
+                return Err(invalid(
+                    "JPEG preview requires grayscale, RGB or YCbCr pixels; CMYK/YCCK are unsupported",
+                ));
+            }
+            if body.len() != 6 + components * 3 {
+                return Err(invalid("invalid JPEG component header"));
+            }
+            let mut sampling_sum = 0_u64;
+            for component in body[6..].chunks_exact(3) {
+                let (h, v) = (component[1] >> 4, component[1] & 15);
+                if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
+                    return Err(invalid("invalid JPEG sampling factors"));
+                }
+                sampling_sum += u64::from(h) * u64::from(v);
+            }
+            let height = u64::from(u16::from_be_bytes(body[1..3].try_into().unwrap()));
+            let width = u64::from(u16::from_be_bytes(body[3..5].try_into().unwrap()));
+            check_jpeg_working_reservation(width, height, sampling_sum)
+                .map_err(|message| invalid(message))?;
+        }
+        if marker == 0xe2 && body.starts_with(b"ICC_PROFILE") {
+            if body.len() < 14 || &body[..12] != b"ICC_PROFILE\0" || body[12] == 0 || body[13] == 0
+            {
+                return Err(invalid("malformed JPEG ICC segment"));
+            }
+            // Krilla's shared JPEG metadata decoder admits fewer than 255 ICC
+            // segments. Bound tuple growth and validate authority before push.
+            let (sequence, count) = (body[12], body[13]);
+            if count == 255 || chunks.len() >= 254 {
+                return Err(invalid("JPEG ICC exceeds 254-segment admission limit"));
+            }
+            if sequence > count
+                || seen[usize::from(sequence)]
+                || declared_count.is_some_and(|expected| expected != count)
+            {
+                return Err(invalid("incomplete or duplicate JPEG ICC sequence"));
+            }
+            declared_count = Some(count);
+            seen[usize::from(sequence)] = true;
+            profile_bytes = profile_bytes
+                .checked_add(body.len() - 14)
+                .filter(|n| *n <= ICC_PROFILE_BYTES)
+                .ok_or_else(|| invalid("JPEG ICC profile exceeds 4 MiB admission limit"))?;
+            chunks.push((body[12], body[13], &body[14..]));
+        }
+        offset = end;
+        if marker == 0xda {
+            scans += 1;
+            if scans > 100 {
+                return Err(invalid("JPEG exceeds 100-scan admission limit"));
+            }
+            // Skip entropy-coded bytes, byte stuffing, fill and restart markers.
+            while offset < bytes.len() {
+                if bytes[offset] != 0xff {
+                    offset += 1;
+                    continue;
+                }
+                let start = offset;
+                while bytes.get(offset) == Some(&0xff) {
+                    offset += 1;
+                }
+                match bytes.get(offset) {
+                    Some(0 | 0xd0..=0xd7) => offset += 1,
+                    Some(_) => {
+                        offset = start;
+                        break;
+                    },
+                    None => return Err(invalid("truncated JPEG entropy marker")),
+                }
+            }
+        }
+    }
+    if !ended {
+        return Err(invalid("JPEG has no complete end marker"));
+    }
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+    chunks.sort_by_key(|chunk| chunk.0);
+    if chunks
+        .iter()
+        .enumerate()
+        .any(|(i, chunk)| usize::from(chunk.0) != i + 1 || usize::from(chunk.1) != chunks.len())
+    {
+        return Err(invalid("incomplete or duplicate JPEG ICC sequence"));
+    }
+    let mut profile = Vec::with_capacity(profile_bytes);
+    for (_, _, bytes) in chunks {
+        profile.extend_from_slice(bytes);
+    }
+    Ok(Some(profile))
+}
+
+// Conservative per-image admission reservation, not a process RSS guarantee.
+// zune progressive coefficients use MCU_x*MCU_y*64*sum(h_i*v_i) i16s.
+// ceil(width/8),ceil(height/8) upper-bound MCU counts even for separate scans.
+// Reserve coefficients for baseline too, 8B/pixel for simultaneous RGBA
+// orientation buffers, and generous scanline/metadata overhead. Existing image
+// cache/document limits are independent of this transient working policy.
+fn check_jpeg_working_reservation(
+    width: u64,
+    height: u64,
+    sampling_sum: u64,
+) -> Result<(), &'static str> {
+    let reservation = width
+        .div_ceil(8)
+        .checked_mul(height.div_ceil(8))
+        .and_then(|n| n.checked_mul(128))
+        .and_then(|n| n.checked_mul(sampling_sum))
+        .and_then(|n| {
+            width
+                .checked_mul(height)
+                .and_then(|p| p.checked_mul(8))
+                .and_then(|p| n.checked_add(p))
+        })
+        .and_then(|n| {
+            width
+                .div_ceil(8)
+                .checked_mul(8 * 4096)
+                .and_then(|rows| n.checked_add(rows))
+        })
+        .and_then(|n| n.checked_add(8 * 1024 * 1024));
+    if reservation.is_none_or(|bytes| bytes > 256 * 1024 * 1024) {
+        return Err("JPEG codec working-buffer reservation exceeds 256 MiB admission limit");
+    }
+    Ok(())
+}
+
+fn load_jpeg(
+    index: usize,
+    resource: &str,
+    bytes: &[u8],
+    image_budget: &mut ImageBudget,
+) -> Result<Arc<Pixmap>, RasterError> {
+    use moxcms::{
+        ColorProfile, DataColorSpace, Layout, ParsingOptions, RenderingIntent, TransformOptions,
+    };
+    use zune_jpeg::{
+        JpegDecoder,
+        zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+    };
+    let invalid = |message: String| RasterError::InvalidImage {
+        index,
+        resource: resource.into(),
+        message,
+    };
+    check_encoded_bytes(bytes.len()).map_err(|e| image_limit_error(resource, e))?;
+    let dimensions = imagesize::blob_size(bytes).map_err(|e| invalid(e.to_string()))?;
+    let charge = image_budget
+        .check(dimensions.width as u64, dimensions.height as u64, 4)
+        .map_err(|e| image_limit_error(resource, e))?;
+    let profile = jpeg_profile(index, resource, bytes)?;
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(16_384)
+        .set_max_height(16_384)
+        .jpeg_set_max_scans(100);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|e| invalid(e.to_string()))?;
+    let gray =
+        match decoder.input_colorspace() {
+            Some(ColorSpace::Luma) => true,
+            Some(ColorSpace::RGB | ColorSpace::YCbCr) => false,
+            _ => return Err(invalid(
+                "JPEG preview requires grayscale, RGB or YCbCr pixels; CMYK/YCCK are unsupported"
+                    .into(),
+            )),
+        };
+    if decoder.dimensions() != Some((dimensions.width, dimensions.height)) {
+        return Err(invalid(
+            "JPEG decoder dimensions differ from admitted dimensions".into(),
+        ));
+    }
+    // Decode samples without orientation; color-manage before the shared
+    // EXIF mapping, retaining the original canonical destination bounds.
+    decoder.set_options(decoder.options().clone().jpeg_set_out_colorspace(if gray {
+        ColorSpace::Luma
+    } else {
+        ColorSpace::RGB
+    }));
+    let channels = if gray { 1 } else { 3 };
+    let expected = dimensions.width * dimensions.height * channels;
+    if decoder.output_buffer_size() != Some(expected) {
+        return Err(invalid("JPEG output buffer size differs".into()));
+    }
+    let transform = if let Some(profile) = profile {
+        let source = ColorProfile::new_from_slice_with_options(
+            &profile,
+            ParsingOptions {
+                max_profile_size: ICC_PROFILE_BYTES + 1,
+                max_allowed_clut_size: ICC_CLUT_BYTES,
+                max_allowed_trc_size: ICC_TRC_ELEMENTS,
+            },
+        )
+        .map_err(|e| invalid(format!("invalid or over-budget JPEG ICC profile: {e}")))?;
+        if source.color_space
+            != if gray {
+                DataColorSpace::Gray
+            } else {
+                DataColorSpace::Rgb
+            }
+        {
+            return Err(invalid(
+                "JPEG ICC profile does not match its pixel color space".into(),
+            ));
+        }
+        Some(
+            source
+                .create_transform_8bit(
+                    if gray { Layout::Gray } else { Layout::Rgb },
+                    &ColorProfile::new_srgb(),
+                    Layout::Rgba,
+                    TransformOptions {
+                        rendering_intent: RenderingIntent::RelativeColorimetric,
+                        allow_use_cicp_transfer: false,
+                        ..TransformOptions::default()
+                    },
+                )
+                .map_err(|e| invalid(format!("unsupported JPEG ICC transform: {e}")))?,
+        )
+    } else {
+        None
+    };
+    let mut decoded = vec![0; expected];
+    decoder
+        .decode_into(&mut decoded)
+        .map_err(|e| invalid(e.to_string()))?;
+    drop(decoder);
+    let mut pixmap = Pixmap::new(dimensions.width as u16, dimensions.height as u16);
+    let target = pixmap.data_as_u8_slice_mut();
+    if let Some(transform) = transform {
+        for (src, dst) in decoded
+            .chunks_exact(dimensions.width * channels)
+            .zip(target.chunks_exact_mut(dimensions.width * 4))
+        {
+            transform
+                .transform(src, dst)
+                .map_err(|e| invalid(format!("JPEG ICC conversion failed: {e}")))?;
+            for pixel in dst.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+        }
+    } else {
+        for (src, dst) in decoded
+            .chunks_exact(channels)
+            .zip(target.chunks_exact_mut(4))
+        {
+            dst.copy_from_slice(&[
+                src[0],
+                src[if gray { 0 } else { 1 }],
+                src[if gray { 0 } else { 2 }],
+                255,
+            ]);
+        }
+    }
+    drop(decoded);
+    pixmap.set_may_have_transparency(false);
+    let orientation = crate::image_orientation::jpeg_orientation(bytes).map_err(invalid)?;
+    let pixmap = orient_jpeg_pixmap(pixmap, orientation);
+    image_budget.commit(charge);
+    Ok(Arc::new(pixmap))
+}
+
+fn orient_jpeg_pixmap(source: Pixmap, orientation: image::metadata::Orientation) -> Pixmap {
+    use image::metadata::Orientation::*;
+    if orientation == NoTransforms {
+        return source;
+    }
+    let (width, height) = (source.width(), source.height());
+    let swapped = matches!(
+        orientation,
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
+    );
+    let mut target = Pixmap::new(
+        if swapped { height } else { width },
+        if swapped { width } else { height },
+    );
+    for y in 0..height {
+        for x in 0..width {
+            let (dx, dy) = match orientation {
+                NoTransforms => (x, y),
+                FlipHorizontal => (width - 1 - x, y),
+                Rotate180 => (width - 1 - x, height - 1 - y),
+                FlipVertical => (x, height - 1 - y),
+                Rotate90 => (height - 1 - y, x),
+                Rotate270 => (y, width - 1 - x),
+                Rotate90FlipH => (y, x),
+                Rotate270FlipH => (height - 1 - y, width - 1 - x),
+            };
+            let from = (usize::from(y) * usize::from(width) + usize::from(x)) * 4;
+            let to = (usize::from(dy) * usize::from(target.width()) + usize::from(dx)) * 4;
+            target.data_as_u8_slice_mut()[to..to + 4]
+                .copy_from_slice(&source.data_as_u8_slice()[from..from + 4]);
+        }
+    }
+    target.set_may_have_transparency(false);
+    target
 }
 
 // Admission limits, not a claim that every RGB ICC profile is supported.
@@ -607,7 +979,9 @@ fn load_profiled_png(
         .as_deref()
         .ok_or_else(|| invalid("PNG ICC profile is malformed or unavailable".into()))?;
     if icc.len() > ICC_PROFILE_BYTES {
-        return Err(invalid("PNG ICC profile exceeds 4 MiB admission limit".into()));
+        return Err(invalid(
+            "PNG ICC profile exceeds 4 MiB admission limit".into(),
+        ));
     }
     let source = ColorProfile::new_from_slice_with_options(
         icc,

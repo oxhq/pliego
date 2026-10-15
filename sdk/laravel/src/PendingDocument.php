@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Pliego\Laravel;
 
 use BadMethodCallException;
+use Closure;
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Contracts\View\Factory as ViewFactory;
 use InvalidArgumentException;
 use Pliego\Laravel\Exception\DocumentStorageException;
 use Pliego\Php\DocumentEngine;
+use Pliego\Php\PreviewEngine;
+use Pliego\Php\PreviewResult;
 use Pliego\Php\RenderOptions;
 use Pliego\Php\RenderResult;
 use RuntimeException;
@@ -45,6 +48,7 @@ final class PendingDocument
         private readonly array $data,
         private readonly ?FilesystemFactory $filesystems = null,
         private readonly ?string $defaultStorageDisk = null,
+        private readonly PreviewEngine|Closure|null $previewEngine = null,
     ) {
         $this->locale = $defaults->locale;
         $this->timezone = $defaults->timezone;
@@ -124,6 +128,18 @@ final class PendingDocument
                 'view_render_ns' => $viewFinishedAt - $viewStartedAt,
             ],
         );
+    }
+
+    /** Replay an explicit retained generation; mutable request options are ignored. */
+    public function previewResult(RenderResult $result): PreviewResult
+    {
+        if ($this->previewEngine === null) {
+            throw new RuntimeException('Pliego preview engine is not configured');
+        }
+
+        $engine = $this->previewEngine instanceof Closure ? ($this->previewEngine)() : $this->previewEngine;
+
+        return $engine->preview($result);
     }
 
     public function download(string $filename = 'document.pdf'): BinaryFileResponse

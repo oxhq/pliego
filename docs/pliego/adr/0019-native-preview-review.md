@@ -28,8 +28,9 @@ validation. Private staging evidence can remain after failed publication.
 
 The native raster uses one CSS pixel per output pixel, nominal 96 DPI, with page
 extents rounded upward from exact app-unit integers. It preserves positioned glyphs,
-font face/synthetic-bold identity, operation RGBA, paint order, paths and PNG images.
-Nonempty font variations and non-PNG images fail rather than being approximated.
+font face/synthetic-bold identity, operation RGBA, paint order, paths and admitted
+PNG/JPEG images. Nonempty font variations and unsupported image encodings fail
+rather than being approximated.
 Links are nonpainting metadata. PNG has no text selection or semantic accessibility.
 
 PNG color conversion must preserve the original resource/profile bytes for PDF
@@ -39,6 +40,28 @@ space. Invalid profiles must fail explicitly rather than silently falling back t
 unprofiled samples. Supported profile/sample bounds and independent color checks
 are documented with the PNG fixture checks; this does not imply arbitrary ICC,
 HDR or color-format support.
+
+JPEG replay extends the existing public-v2 JPEG resource representation without
+transcoding the canonical resource or regenerating PDF. Its bounded raster profile
+admits 8-bit Huffman baseline/progressive grayscale and RGB/YCbCr input. Decode
+produces opaque samples for the same image geometry, clipping and paint-order path.
+Embedded profiles use bounded relative-colorimetric sRGB conversion; invalid or
+incomplete profile metadata cannot silently become unprofiled color. CMYK/YCCK and
+unsupported coding/color representations remain outside this profile. Existing
+image budgets apply to decoded preview buffers, independently of PDF's
+compressed-JPEG accounting. Separate JPEG fixture evidence is required; this
+extension does not enlarge ADR 0020's image-excluded fidelity inventory.
+
+Both image adapters derive JPEG EXIF orientation from the original resource.
+Preview orients decoded pixels before mapping them into canonical bounds. PDF
+retains the encoded JPEG and applies the equivalent orthogonal paint transform.
+Neither adapter swaps canonical bounds: layout already derives intrinsic size
+from oriented image dimensions, while explicit CSS sizes remain authored bounds.
+This corrects the earlier PDF path, which painted raw JPEG samples into a box
+laid out using oriented dimensions. Absent or malformed orientation follows the
+same identity-orientation fallback as the controlled image decoder. Test all
+eight orientations with asymmetric inputs, intrinsic and explicit CSS sizing,
+unchanged resource hashes and independent PDF/preview anchors.
 
 Before allocation, admission checks 100 pages, 4 million pixels per page, 100 million
 total pixels, and a conservative reservation of 5 bytes/pixel plus 64 KiB/page under

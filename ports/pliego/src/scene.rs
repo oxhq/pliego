@@ -10,6 +10,8 @@ pub mod capture;
 pub mod event_loop_waker;
 pub mod hybrid_canvas;
 mod image_limits;
+#[doc(hidden)]
+pub mod image_orientation;
 pub mod pdf;
 pub mod raster;
 

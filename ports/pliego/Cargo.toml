@@ -17,7 +17,6 @@ default = ["document-session"]
 document-session = [
     "dep:data-url",
     "dep:dpi",
-    "dep:image",
     "dep:layout",
     "dep:servo",
     "dep:servo-geometry",
@@ -42,10 +41,11 @@ http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 imagesize = "0.14.0"
-image = { workspace = true, default-features = false, features = ["png"], optional = true }
+image = { workspace = true, default-features = false, features = ["png", "jpeg"] }
 libc = { workspace = true }
 moxcms = "=0.8.1"
 png = "=0.18.1"
+zune-jpeg = "=0.5.15"
 rand = { workspace = true }
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 layout = { workspace = true, optional = true }

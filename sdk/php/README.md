@@ -84,11 +84,25 @@ $reviewed = $preview->approve();
 $sameResult = $reviewed->result();
 ```
 
+`PreviewViewer::html($preview, 'Invoice preview')` creates a self-contained page
+viewer from verified native PNG snapshots, with page navigation, zoom and canonical
+link rectangles. It never executes the document's authored HTML or JavaScript and
+does not approve a generation. Serve it as HTML behind application access control;
+the application owns review actions, persistence, expiry and retention. The embedded
+nonce-based Content Security Policy permits only its controls, styles and data images.
+An application HTTP CSP can impose additional restrictions.
+
+The viewer accepts up to 100 pages and 64 MiB of encoded PNGs, matching native page
+admission. Base64 adds about one third to the image body size; source verification,
+HTML construction and browser decoding need additional memory. It supplies raster
+pages with clickable links, not selectable document text or a semantic accessibility
+profile. Changed or pruned evidence fails before a viewer is returned.
+
 Replay reads the frozen scene/resources and verifies the original PDF; it does
 not render HTML again. Review rechecks the receipt, engine/source identities,
 page inventory and bytes. Changed or pruned artifacts invalidate it. Approval is
 an identity acknowledgement; the application owns access control and persistence.
-Initial native preview rejects variable-font coordinates and non-PNG images and
+Native preview rejects variable-font coordinates and unsupported image encodings and
 has explicit page, pixel and byte admission limits. It is a raster view without
 text selection or an accessibility profile. See
 [ADR 0019](../../docs/pliego/adr/0019-native-preview-review.md) for the runtime

@@ -27,6 +27,7 @@ use Pliego\Laravel\PendingDocument;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\PreviewEngine;
 use Pliego\Php\PreviewResult;
+use Pliego\Php\PreviewViewer;
 use Pliego\Php\RenderOptions;
 use Pliego\Php\RenderResult;
 use Pliego\Php\ReviewedDocument;
@@ -142,7 +143,7 @@ try {
     }
     $report['mode'] = is_string($source) && $source !== '' ? 'explicit-source-mapping-development' : 'installed-consumer';
     foreach ([DocumentFactory::class, DocumentEngine::class, PreviewEngine::class, PreviewResult::class,
-        ReviewedDocument::class, RenderResult::class, PendingDocument::class] as $class) {
+        ReviewedDocument::class, RenderResult::class, PendingDocument::class, PreviewViewer::class] as $class) {
         $file = (new ReflectionClass($class))->getFileName();
         productExpect(is_string($file), "cannot locate {$class}");
         $report['sdk_files'][$class] = productDescriptor($file);
@@ -279,7 +280,7 @@ HTML;
     $resolver->register('blade', fn () => new CompilerEngine(new BladeCompiler($files, $root.'/cache'), $files));
     $views = new Factory($resolver, new FileViewFinder($files, [$root.'/views']), new Dispatcher($app));
     $views->setContainer($app);
-    $documents = new DocumentFactory($views, new DocumentEngine([$native], $root.'/jobs', 180, 180), new RenderOptions, $filesystems, 'gate');
+    $documents = new DocumentFactory($views, new DocumentEngine([$native], $root.'/jobs', 180, 180), new RenderOptions, $filesystems, 'gate', new PreviewEngine([$native], $root.'/previews', 180));
     $pending = $documents->view('review', ['number' => 42]);
     foreach ($assets as $name => $path) $pending->asset($name, $path);
     $render = $pending->render();
@@ -335,14 +336,20 @@ HTML;
         }
         $report['checks']['png_authored_capture'] = ['image_count' => count($captured), 'operations' => $captured];
     }
-    $preview = (new PreviewEngine([$native], $root.'/previews', 180))->preview($render);
+    $preview = $pending->previewResult($render);
     productExpect(count($preview->receipt['pages']) === $expectedPages, 'native preview page count differs');
     productExpect(productJobs($root.'/jobs') === $jobs, 'preview recaptured the document');
+    $viewer = PreviewViewer::html($preview, 'Reviewed document');
+    productExpect(substr_count($viewer, 'data:image/png;base64,') === $expectedPages, 'viewer native page inventory differs');
+    productWrite($root.'/viewer.html', $viewer);
+    $report['viewer'] = productDescriptor($root.'/viewer.html');
+    productExpect(productJobs($root.'/jobs') === $jobs, 'viewer recaptured the document');
     $review = $preview->approve();
     $review->assertCurrent($render);
     productExpect($review->result() === $render, 'review did not retain original generation');
     $pending->pageSize('invalid-after-review')->asset('missing.css', $root.'/missing.css');
-    $stored = $pending->storeResult($review->result(), 'reviewed.pdf');
+    $stored = $pending->storeVerifiedResult($review->result(), 'reviewed.pdf');
+    productExpect($stored->readbackVerified, 'storage readback was not verified');
     $readback = $filesystems->disk('gate')->get($stored->path);
     productExpect('sha256:'.hash('sha256', $readback) === $originalHash, 'durable readback differs from reviewed PDF');
     $response = $pending->downloadResult($review->result(), 'reviewed.pdf');
@@ -380,6 +387,7 @@ HTML;
         try {
             productWrite($path, $bytes.'tampered');
             productReject(fn () => $preview->approve(), $kind.'-before-review', $report['checks']);
+            productReject(fn () => PreviewViewer::html($preview), $kind.'-before-viewer', $report['checks']);
             productReject(fn () => $pending->storeResult($review->result(), 'tampered-'.$kind.'.pdf'), $kind.'-before-store', $report['checks']);
             productReject(fn () => $pending->downloadResult($review->result()), $kind.'-before-download', $report['checks']);
             productExpect(! $filesystems->disk('gate')->exists('tampered-'.$kind.'.pdf'), 'tamper control wrote storage');
