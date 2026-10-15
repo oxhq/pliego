@@ -264,7 +264,11 @@ diagnostics; the path field alone is not retained-evidence proof.
 
 The [product execution guide](execution-guide.md) connects the bounded
 render/review/delivery workflow to implementation checks and retained evidence.
-It does not activate a new fidelity profile or replace the release gates.
+The approved [Cairo96 reference contract](adr/0020-cairo96-reference-profile.md)
+defines a separate bounded fidelity acceptance gate for exact retained fonts,
+rectangle paints and frozen document identities. A native replay receipt alone
+does not establish that qualification. PNG images and broader runtime operations
+are outside this first fidelity scope. Release gates remain separate.
 
 The release matrix builds, packages, and checks the unpacked engine API on every
 published target. Focused fixtures cover document pagination, text extraction,

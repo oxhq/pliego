@@ -36,7 +36,9 @@ This scope excludes arbitrary web pages, hostile tenant markup, an editable desi
 and a general PDF reader. Must-haves are explicit supported-input admission, correct
 document facts, exact resource closure, native replay, review invalidation, frozen
 delivery, bounded operation and demonstrated consumer installation. Matching-preview
-fidelity is a separate required capability and remains unqualified.
+fidelity is a separate required capability, governed by the approved bounded
+[Cairo96 reference contract](adr/0020-cairo96-reference-profile.md). Each candidate
+must pass its exact-source acceptance gates before claiming that scope.
 
 Optional later work includes selectable preview overlays, broader image and variable
 font support, zoom/DPI profiles, richer graphics state, semantic editing, live
@@ -78,16 +80,18 @@ Development qualification separates three results:
 - **Diagnostic evidence:** a separately versioned per-paint-AA Cairo/geometry
   diagnostic passed 17 baselines and 76 eligible damaged-page controls, with two
   explicitly inapplicable Ahem controls. Its report sets
-  `qualification_eligible=false`; it does not activate a supported fidelity profile.
+  `qualification_eligible=false`; preserve that status. Fresh acceptance under
+  ADR 0020 is separate evidence, not a relabeling of the diagnostic.
 
 Different readers can disagree beyond the existing local tolerance on the same
 frozen PDF. Do not shift canonical geometry to satisfy one reader, widen thresholds
 after seeing failures, or pool an asymmetric supersampling diagnostic into ordinary
 view acceptance. A matching claim requires an explicit approved reader/profile,
 predeclared tolerances, independent physical geometry checks, negative-control
-sensitivity and representative native-scale visual inspection. Until that decision
-and its gates pass, describe the preview as structural, with generation identity
-and same-PDF delivery established separately.
+sensitivity and representative native-scale visual inspection. ADR 0020 approves
+the bounded Cairo96 reference; run `ports/pliego/tests/cairo96/` against the exact
+candidate and fixture pack. Without a passing bound result, describe the preview
+as structural, with generation identity and same-PDF delivery established separately.
 
 ## Review and delivery seam
 
@@ -115,7 +119,7 @@ or exactly-once delivery. Missing/pruned evidence must fail rather than rerender
 Use eight capability gates for the bounded MVP: controlled render, canonical closure,
 offline native replay, review identity/invalidation, frozen download, frozen storage,
 installed-consumer operation and matching ordinary-view fidelity. The first seven
-have bounded development evidence; fidelity remains unresolved. This is a capability
+have bounded development evidence; fidelity requires fresh ADR 0020 acceptance. This is a capability
 denominator, not a completion percentage or release-readiness score. Public package
 operation, cross-platform qualification, sustained concurrency/recovery, arbitrary
 HTML and PDF/UA are separate denominators.
@@ -127,7 +131,7 @@ HTML and PDF/UA are separate denominators.
 | SDK integrity | `sdk/php/tests/preview_identity_test.php --transport`, Laravel `storage_test.php` and `download_result_test.php`. Record fake-process scope; these do not establish native parity or native deadlines. |
 | Real workflow | `sdk/laravel/tests/production_review_test.php` on a newly built exact-source native executable, an installed consumer and a fresh evidence directory. Require one original render through replay/review/store/download, exact PDF body/readback hashes, invalidation and tamper rejection. |
 | Real replay corruption | Fresh protected job per baseline/control: same-size PDF/scene/font changes, missing resources, manifest/request hash mismatches, unlisted files, preexisting output and noncanonical/oversized requests. Require bounded nonzero rejection, no success frame/new output and unchanged original inputs. Never corrupt or reuse successful evidence roots. |
-| Export fidelity | `ports/pliego/tests/check_preview_product.py` with independent frozen-PDF rasterization. Pin reader/settings/comparator, document facts, physical geometry, local ink checks, whole-page checks, and damaged-page controls. Passing replay or similar-looking pages are insufficient. |
+| Export fidelity | `ports/pliego/tests/cairo96/accept.py` implements ADR 0020 using the unchanged local comparator in `check_preview_product.py`. Pin reader/settings/comparator, document facts, physical geometry, actual font support and damaged-page controls. Retain the original failed whole-page checks separately. Passing replay or similar-looking pages are insufficient. |
 | Operation/recovery | Follow [native consumer checks](native-consumer-checks.md), including real deadlines/cancellation, storage/queue recovery and selected concurrency. Native input rejection is not process containment or deadline proof. |
 | Release | Follow [v0.4.0 qualification](../releases/v0.4.0.md), coordinated packaging and target-specific consumer gates. Local ZIP qualification does not prove public registry discovery, managed installation, upgrade or rollback. |
 

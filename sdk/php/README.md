@@ -52,13 +52,28 @@ file-read behavior and does not revalidate a retained file after rendering.
 
 ### Development native preview and review
 
-The development interface requires an exact matching binary advertising the
-separate `--preview-contract-probe` capability. Published v0.3.3 does not provide
-it. Native compilation, package qualification and the fixture-specific PDF raster
-comparison must pass before this interface is treated as supported matching preview.
-The Windows development workflow passes the functional same-PDF gate, but direct
-96-DPI fixture comparisons currently fail. Treat these pages as bounded structural
-preview; coverage diagnostics do not qualify matching preview.
+The development interface requires an exact-source binary advertising the separate
+`--preview-contract-probe` capability. Published v0.3.3 does not provide it. Native
+compilation, installed-package qualification and the declared fidelity acceptance
+gates must pass for the exact candidate before making a supported matching claim.
+Functional same-PDF checks establish artifact identity separately from visual fidelity.
+
+The approved [Cairo96 reference profile](../../docs/pliego/adr/0020-cairo96-reference-profile.md)
+defines the bounded matching target; its executable acceptance checks live in
+[`ports/pliego/tests/cairo96`](../../ports/pliego/tests/cairo96). Approval of the
+profile is not a passing qualification receipt. Acceptance is limited to 96 DPI,
+the measured static TrueType `glyf` font instances and axis-aligned rectangle paint
+admitted by that profile. PNG images are excluded from this acceptance scope.
+Unsupported fonts, paint or resources must fail acceptance even when native
+structural replay can render them. There is no all-reader, arbitrary-zoom, general-font
+or PDF/UA claim. Earlier direct-reader failures remain evidence; they must not be
+relabelled as passes under the separate profile.
+
+Preview remains a native scene raster, with no runtime Cairo dependency. Cairo is
+the independent frozen-PDF reference used by qualification. The existing API 2
+tuple and separately negotiated preview protocol remain unchanged. Broader admitted
+runtime replay is structural unless the document also passes the bounded profile's
+acceptance gates.
 
 ```php
 $preview = (new Pliego\Php\PreviewEngine([$binary], $existingPreviewWorkDirectory))
@@ -75,7 +90,9 @@ page inventory and bytes. Changed or pruned artifacts invalidate it. Approval is
 an identity acknowledgement; the application owns access control and persistence.
 Initial native preview rejects variable-font coordinates and non-PNG images and
 has explicit page, pixel and byte admission limits. It is a raster view without
-text selection or an accessibility profile. See ADR 0019 for the exact boundary.
+text selection or an accessibility profile. See
+[ADR 0019](../../docs/pliego/adr/0019-native-preview-review.md) for the runtime
+boundary; admitting a PNG resource there does not admit it to Cairo96 acceptance.
 
 The client negotiates only Pliego's profile-null API 2 tuple. It requests no semantic or
 accessibility conformance profile and makes no PDF/UA claim. API 2 always denies live network access

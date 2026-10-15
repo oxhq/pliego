@@ -114,10 +114,25 @@ separately qualified matching binary. Serve `pageBytes(1)` as `image/png` under
 the application's access control; after review, pass `$preview->approve()->result()`
 to `storeResult()` or `downloadResult()`. Acknowledgement revalidates the retained
 generation and native PNG receipt. Published v0.3.3 does not advertise this preview
-capability, and native/public-package fidelity qualification remains a separate gate.
-The Windows development workflow passes functional same-PDF checks, while direct
-96-DPI fixture fidelity remains failed. Native pages currently have a bounded
-structural-preview claim.
+capability. Same-PDF identity, visual acceptance and public-package qualification
+remain separate gates.
+
+The approved [Cairo96 reference profile](../../docs/pliego/adr/0020-cairo96-reference-profile.md)
+sets a bounded matching target, with acceptance checks in
+[`ports/pliego/tests/cairo96`](../../ports/pliego/tests/cairo96). A candidate must
+pass those checks and installed-consumer gates before claiming qualification;
+profile approval alone is insufficient. The acceptance scope is 96 DPI, measured
+static TrueType `glyf` font instances and admitted axis-aligned rectangle paint,
+with no PNG images. Acceptance rejects unsupported fonts, paint or resources even
+if the native runtime admits them for structural replay. It does not cover all PDF
+readers, arbitrary zoom, general font support or PDF/UA. Original direct-reader
+failures remain retained evidence rather than being renamed as passes.
+
+The product view stays a native raster of the retained canonical scene. Cairo is
+an independent qualification reference for the frozen PDF, not a runtime dependency
+or a PDF-derived replacement view. The API 2 tuple and separate preview protocol
+are unchanged. Wider runtime PNG/paint admission remains structural outside the
+profile's fail-closed acceptance boundary.
 
 Retrieve or download the document through the same Laravel disk:
 

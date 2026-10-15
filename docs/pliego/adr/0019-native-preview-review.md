@@ -1,6 +1,6 @@
 # ADR 0019: Native preview and review of a retained generation
 
-- Status: Implemented in development; matching-preview fidelity qualification open
+- Status: Implemented in development; bounded reference acceptance specified by ADR 0020
 - Date: 2026-10-14
 
 ## Decision
@@ -44,8 +44,10 @@ fixture geometry/content/pixel checks before callers can claim a matching previe
 No API 1 structural-preview result establishes that qualification. A PDF reader is
 an independent export oracle, not a substitute for this native product view.
 
-The Windows development binary and locally installed SDK archives pass the bounded
-functional render/review/same-PDF delivery gate. Direct 96-DPI comparison remains
+Retained Windows development binary and locally installed SDK archive receipts
+demonstrate the bounded functional render/review/same-PDF delivery gate for their
+recorded source/binary/package identities; each new candidate must repeat it.
+Direct 96-DPI comparison remains
 failed for the initial Ahem fixture and retained normal-font business corpus. A
 fourfold PDF raster reduced by RGB BOX coverage is an explicitly asymmetric
 diagnostic only: its agreement on Ahem does not replace ordinary-view failure or
@@ -62,7 +64,7 @@ where the earlier byte pipeline produced 223. It does not change positioned glyp
 to compensate for a particular PDF reader's hinting or pixel snapping.
 
 Paint crossing a fractional physical page edge is intersected geometrically before
-rasterization. Multiplying two antialias coverage masks incorrectly darkened an
+rasterization. Multiplying two antialias coverage masks incorrectly reduced opacity at an
 already aligned edge. Crossing paths use linear approximation with a maximum
 1/1024 CSS-pixel interpolation error; stroke outlines and positioned font outlines
 are clipped with the same rule. Images retain their original paint transform.
@@ -75,13 +77,15 @@ inside-page backend processing. Color, bitmap and SVG glyph representations reje
 before outline bounds can establish admission. Ordinary static outline fonts retain
 the original glyph positions and fill/stroke order.
 
-Ordinary-view qualification remains open. The same frozen ledger PDF produces
+The original all-reader ordinary-view qualification remains failed. The same frozen ledger PDF produces
 Splash and Cairo glyph-region rasters whose mean absolute RGB difference exceeds
 16; a single native raster cannot be within the existing local limit of 8 of both.
 Fractional filled-rectangle edges also differ between these readers. A supported
 matching-preview claim therefore needs an explicit reader/profile decision, with
 independent geometry and damaged-page controls. Existing whole-page and local
 threshold failures remain evidence; no new profile is activated by these fixes.
+[ADR 0020](0020-cairo96-reference-profile.md) separately approves a bounded Cairo96
+reference contract requiring fresh candidate-specific acceptance.
 
 ## SDK and review boundary
 
