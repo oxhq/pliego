@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use vello_cpu::color::palette::css::WHITE;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Rect as KurboRect, Stroke as KurboStroke};
+use vello_cpu::kurbo::{
+    self, Affine, BezPath, PathEl, Point, Rect as KurboRect, Shape, Stroke as KurboStroke,
+};
 use vello_cpu::peniko::{self, Blob, FontData};
 use vello_cpu::{
     Glyph, Image, ImageSource, Level, Pixmap, RenderContext, RenderMode, RenderSettings, Resources,
@@ -68,11 +70,15 @@ pub enum RasterError {
         message: String,
     },
     PngEncoding(String),
+    GeometryBudget(&'static str),
 }
 
 impl fmt::Display for RasterError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::GeometryBudget(message) => {
+                write!(formatter, "page geometry budget exceeded: {message}")
+            },
             Self::InvalidScene(message) => write!(formatter, "invalid document scene: {message}"),
             Self::InvalidPageSize { width, height } => write!(
                 formatter,
@@ -216,7 +222,8 @@ fn render_page_png<'font, 'image>(
         RenderSettings {
             level: Level::baseline(),
             num_threads: 0,
-            render_mode: RenderMode::OptimizeSpeed,
+            // Use the enabled f32 pipeline for coverage and compositing accuracy.
+            render_mode: RenderMode::OptimizeQuality,
         },
     );
     let mut resources = Resources::new();
@@ -227,6 +234,9 @@ fn render_page_png<'font, 'image>(
         f64::from(width),
         f64::from(height),
     ));
+    // Intersect paint geometry, not antialiased masks: multiplying two edge
+    // coverages would incorrectly square coverage at the physical page edge.
+    let page_rect = KurboRect::new(0.0, 0.0, page.size.width, page.size.height);
     for (index, operation) in page.operations.iter().enumerate() {
         match operation {
             Operation::Text {
@@ -275,18 +285,120 @@ fn render_page_png<'font, 'image>(
                     })
                     .collect::<Result<Vec<_>, RasterError>>()?;
                 let font_size = raster_value(*font_size, "font_size")?;
-                context
-                    .glyph_run(&mut resources, &fonts[font].0)
-                    .font_size(font_size)
-                    .hint(false)
-                    .fill_glyphs(positioned_glyphs.iter().copied());
-                if synthetic_bold {
-                    context.set_stroke(KurboStroke::new(f64::from(font_size / 24.0)));
+                let resource =
+                    resolve_font(font).ok_or_else(|| RasterError::MissingFont(font.clone()))?;
+                let face =
+                    ttf_parser::Face::parse(resource.bytes, resource.face_index).map_err(|_| {
+                        RasterError::UnsupportedOperation {
+                            index,
+                            kind: "invalid-boundary-font",
+                        }
+                    })?;
+                let scale = f64::from(font_size) / f64::from(face.units_per_em());
+                let mut outlines = HashMap::<u16, BezPath>::new();
+                let mut boundary = Vec::new();
+                for glyph in &positioned_glyphs {
+                    let id =
+                        u16::try_from(glyph.id).map_err(|_| RasterError::UnsupportedOperation {
+                            index,
+                            kind: "invalid-glyph-id",
+                        })?;
+                    let gid = ttf_parser::GlyphId(id);
+                    if face.is_color_glyph(gid)
+                        || face.glyph_raster_image(gid, u16::MAX).is_some()
+                        || face.glyph_svg_image(gid).is_some()
+                    {
+                        return Err(RasterError::UnsupportedOperation {
+                            index,
+                            kind: "non-outline-boundary-glyph",
+                        });
+                    }
+                    let bbox = face.glyph_bounding_box(gid);
+                    let bounds = bbox.map(|b| {
+                        KurboRect::new(
+                            f64::from(glyph.x) + f64::from(b.x_min) * scale,
+                            f64::from(glyph.y) - f64::from(b.y_max) * scale,
+                            f64::from(glyph.x) + f64::from(b.x_max) * scale,
+                            f64::from(glyph.y) - f64::from(b.y_min) * scale,
+                        )
+                    });
+                    let outset = if synthetic_bold {
+                        let style = KurboStroke::new(f64::from(font_size / 24.0));
+                        style.width * style.miter_limit.max(1.0)
+                    } else {
+                        0.0
+                    };
+                    if bounds.is_some_and(|b| inside_page(b.inflate(outset, outset), page_rect)) {
+                        boundary.push(None);
+                        continue;
+                    }
+                    if bbox.is_none() && face.glyph_index(' ') == Some(gid) {
+                        boundary.push(Some(BezPath::new()));
+                        continue;
+                    }
+                    let outline = if let Some(path) = outlines.get(&id) {
+                        path.clone()
+                    } else {
+                        let mut builder = GlyphOutline(BezPath::new());
+                        face.outline_glyph(gid, &mut builder).ok_or(
+                            RasterError::UnsupportedOperation {
+                                index,
+                                kind: "unknown-boundary-glyph-outline",
+                            },
+                        )?;
+                        outlines.insert(id, builder.0.clone());
+                        builder.0
+                    };
+                    boundary.push(Some(
+                        Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+                            * Affine::scale_non_uniform(scale, -scale)
+                            * outline,
+                    ));
+                }
+                // Preserve glyph order and the existing fill-all/stroke-all ordering.
+                let all_inside = boundary.iter().all(Option::is_none);
+                if all_inside {
                     context
                         .glyph_run(&mut resources, &fonts[font].0)
                         .font_size(font_size)
                         .hint(false)
-                        .stroke_glyphs(positioned_glyphs.into_iter());
+                        .fill_glyphs(positioned_glyphs.iter().copied());
+                } else {
+                    for (glyph, outline) in positioned_glyphs.iter().zip(&boundary) {
+                        if let Some(path) = outline {
+                            context.set_fill_rule(peniko::Fill::NonZero);
+                            context.fill_path(&clip_page_geometry(path, page_rect)?);
+                        } else {
+                            context
+                                .glyph_run(&mut resources, &fonts[font].0)
+                                .font_size(font_size)
+                                .hint(false)
+                                .fill_glyphs(std::iter::once(*glyph));
+                        }
+                    }
+                }
+                if synthetic_bold {
+                    let style = KurboStroke::new(f64::from(font_size / 24.0));
+                    context.set_stroke(style.clone());
+                    if all_inside {
+                        context
+                            .glyph_run(&mut resources, &fonts[font].0)
+                            .font_size(font_size)
+                            .hint(false)
+                            .stroke_glyphs(positioned_glyphs.iter().copied());
+                    } else {
+                        for (glyph, outline) in positioned_glyphs.iter().zip(&boundary) {
+                            if let Some(path) = outline {
+                                paint_page_stroke(&mut context, path, &style, page_rect)?;
+                            } else {
+                                context
+                                    .glyph_run(&mut resources, &fonts[font].0)
+                                    .font_size(font_size)
+                                    .hint(false)
+                                    .stroke_glyphs(std::iter::once(*glyph));
+                            }
+                        }
+                    }
                 }
                 if grouped_opacity {
                     context.pop_layer();
@@ -310,14 +422,13 @@ fn render_page_png<'font, 'image>(
                         FillRule::EvenOdd => peniko::Fill::EvenOdd,
                     });
                     context.set_paint(raster_color(fill));
-                    context.fill_path(&path);
+                    context.fill_path(&clip_page_geometry(&path, page_rect)?);
                 }
                 if let Some(stroke) = stroke {
                     context.set_paint(raster_color(&stroke.color));
-                    context.set_stroke(KurboStroke::new(
-                        raster_value(stroke.width, "path.stroke.width")?.into(),
-                    ));
-                    context.stroke_path(&path);
+                    let style =
+                        KurboStroke::new(raster_value(stroke.width, "path.stroke.width")?.into());
+                    paint_page_stroke(&mut context, &path, &style, page_rect)?;
                 }
             },
             Operation::Image {
@@ -355,7 +466,7 @@ fn render_page_png<'font, 'image>(
                     },
                 });
                 context.set_paint_transform(transform);
-                context.fill_rect(&destination);
+                context.fill_rect(&destination.intersect(page_rect));
                 context.reset_paint_transform();
             },
         }
@@ -401,6 +512,244 @@ fn load_png(
     Ok(Arc::new(pixmap))
 }
 
+const PAGE_CLIP_TOLERANCE: f64 = 1.0 / 1024.0;
+
+fn bounded_page_flatten(path: &BezPath) -> Result<BezPath, RasterError> {
+    if path.elements().len() > 4096 {
+        return Err(RasterError::GeometryBudget("input elements"));
+    }
+    let mut plan = Vec::new();
+    let mut current = Point::ZERO;
+    let mut start = Point::ZERO;
+    let mut total = 0_usize;
+    for element in path.iter() {
+        let (points, acceleration) = match element {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => (vec![p], 0.0),
+            PathEl::QuadTo(a, b) => (
+                vec![a, b],
+                (current.to_vec2() - a.to_vec2() * 2.0 + b.to_vec2()).hypot() * 2.0,
+            ),
+            PathEl::CurveTo(a, b, c) => (
+                vec![a, b, c],
+                ((current.to_vec2() - a.to_vec2() * 2.0 + b.to_vec2())
+                    .hypot()
+                    .max((a.to_vec2() - b.to_vec2() * 2.0 + c.to_vec2()).hypot()))
+                    * 6.0,
+            ),
+            PathEl::ClosePath => (vec![], 0.0),
+        };
+        if points.iter().any(|p| {
+            !p.x.is_finite()
+                || !p.y.is_finite()
+                || p.x.abs() > 1_000_000.0
+                || p.y.abs() > 1_000_000.0
+        }) || !acceleration.is_finite()
+        {
+            return Err(RasterError::GeometryBudget("coordinate extent"));
+        }
+        // Linear interpolation error <= max ||B''|| / (8*n*n).
+        // Bound every allocation and iteration before emitting any segments.
+        let steps = (acceleration / (8.0 * PAGE_CLIP_TOLERANCE))
+            .sqrt()
+            .ceil()
+            .max(1.0) as usize;
+        total = total
+            .checked_add(steps)
+            .filter(|n| *n <= 32768)
+            .ok_or(RasterError::GeometryBudget("flattened vertices"))?;
+        plan.push((element, steps, current));
+        match element {
+            PathEl::MoveTo(p) => {
+                current = p;
+                start = p;
+            },
+            PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => current = p,
+            PathEl::ClosePath => current = start,
+        }
+    }
+    let mut output = BezPath::new();
+    for (element, steps, origin) in plan {
+        match element {
+            PathEl::MoveTo(p) => output.move_to(p),
+            PathEl::LineTo(p) => output.line_to(p),
+            PathEl::ClosePath => output.close_path(),
+            PathEl::QuadTo(a, b) => {
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    output.line_to(origin.lerp(a, t).lerp(a.lerp(b, t), t));
+                }
+            },
+            PathEl::CurveTo(a, b, c) => {
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    let ab = a.lerp(b, t);
+                    output.line_to(
+                        origin
+                            .lerp(a, t)
+                            .lerp(ab, t)
+                            .lerp(ab.lerp(b.lerp(c, t), t), t),
+                    );
+                }
+            },
+        }
+    }
+    Ok(output)
+}
+
+fn inside_page(bounds: KurboRect, page: KurboRect) -> bool {
+    bounds.x0 >= page.x0 && bounds.y0 >= page.y0 && bounds.x1 <= page.x1 && bounds.y1 <= page.y1
+}
+
+fn paint_page_stroke(
+    context: &mut RenderContext,
+    path: &BezPath,
+    style: &KurboStroke,
+    page: KurboRect,
+) -> Result<(), RasterError> {
+    // Include miter expansion in the conservative fast-path bounds.
+    let outset = style.width * style.miter_limit.max(1.0);
+    if inside_page(path.bounding_box().inflate(outset, outset), page) {
+        context.set_stroke(style.clone());
+        context.stroke_path(path);
+    } else {
+        let linear = bounded_page_flatten(path)?;
+        // A full turn needs no more than this conservative chord subdivision
+        // bound. Reserve for two caps/joins per input vertex before expansion.
+        if !style.width.is_finite() || !(0.0..=65536.0).contains(&style.width) {
+            return Err(RasterError::GeometryBudget("stroke expansion"));
+        }
+        let arc_steps =
+            ((std::f64::consts::TAU * (style.width / PAGE_CLIP_TOLERANCE).sqrt()).ceil() as usize)
+                .checked_add(16)
+                .ok_or(RasterError::GeometryBudget("stroke expansion"))?;
+        if linear
+            .elements()
+            .len()
+            .checked_mul(arc_steps)
+            .is_none_or(|n| n > 262144)
+        {
+            return Err(RasterError::GeometryBudget("stroke expansion"));
+        }
+        let outline = kurbo::stroke(
+            linear.iter(),
+            style,
+            &kurbo::StrokeOpts::default(),
+            PAGE_CLIP_TOLERANCE,
+        );
+        if outline.elements().len() > 262144 {
+            return Err(RasterError::GeometryBudget("stroke output"));
+        }
+        context.set_fill_rule(peniko::Fill::NonZero);
+        context.fill_path(&clip_page_geometry(&outline, page)?);
+    }
+    Ok(())
+}
+
+fn clip_page_geometry(path: &BezPath, page: KurboRect) -> Result<BezPath, RasterError> {
+    if inside_page(path.bounding_box(), page) {
+        return Ok(path.clone());
+    }
+    let linear = bounded_page_flatten(path)?;
+    let mut result = BezPath::new();
+    let mut contour = Vec::<Point>::new();
+    let emit = |points: &mut Vec<Point>, result: &mut BezPath| {
+        for edge in 0..4 {
+            let input = std::mem::take(points);
+            if input.is_empty() {
+                break;
+            }
+            let coordinate = |p: Point| if edge < 2 { p.x } else { p.y };
+            let limit = match edge {
+                0 => page.x0,
+                1 => page.x1,
+                2 => page.y0,
+                _ => page.y1,
+            };
+            let inside = |p: Point| {
+                if edge % 2 == 0 {
+                    coordinate(p) >= limit
+                } else {
+                    coordinate(p) <= limit
+                }
+            };
+            let mut previous = *input.last().unwrap();
+            for current in input {
+                if inside(previous) != inside(current) {
+                    let t = (limit - coordinate(previous))
+                        / (coordinate(current) - coordinate(previous));
+                    points.push(previous.lerp(current, t));
+                }
+                if inside(current) {
+                    points.push(current);
+                }
+                previous = current;
+            }
+        }
+        if points.len() >= 3 {
+            if let Some(first) = points.first() {
+                result.move_to(*first);
+                for point in points.iter().skip(1) {
+                    result.line_to(*point);
+                }
+                result.close_path();
+            }
+        }
+        points.clear();
+    };
+    // Fill semantics implicitly close open subpaths; keep each contour's winding
+    // and the caller's fill rule. Only crossing paths are flattened.
+    let mut current = Point::ZERO;
+    let mut start = Point::ZERO;
+    for element in linear.iter() {
+        match element {
+            PathEl::MoveTo(point) => {
+                emit(&mut contour, &mut result);
+                contour.push(point);
+                current = point;
+                start = point;
+            },
+            PathEl::LineTo(point) => {
+                if contour.is_empty() {
+                    contour.push(current);
+                }
+                contour.push(point);
+                current = point;
+            },
+            PathEl::ClosePath => {
+                emit(&mut contour, &mut result);
+                current = start;
+            },
+            _ => unreachable!("flatten emits only linear path elements"),
+        }
+    }
+    emit(&mut contour, &mut result);
+    Ok(result)
+}
+
+struct GlyphOutline(BezPath);
+impl ttf_parser::OutlineBuilder for GlyphOutline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((f64::from(x), f64::from(y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((f64::from(x), f64::from(y)));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0
+            .quad_to((f64::from(x1), f64::from(y1)), (f64::from(x), f64::from(y)));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.curve_to(
+            (f64::from(x1), f64::from(y1)),
+            (f64::from(x2), f64::from(y2)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+    fn close(&mut self) {
+        self.0.close_path();
+    }
+}
+
 fn image_limit_error(resource: &str, error: ImageLimitExceeded) -> RasterError {
     RasterError::ImageLimitExceeded {
         resource: resource.into(),
@@ -443,5 +792,444 @@ fn raster_value(value: f64, field: &'static str) -> Result<f32, RasterError> {
         Ok(value as f32)
     } else {
         Err(RasterError::ValueOutOfRange { field, value })
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    use crate::{Glyph as SceneGlyph, OperationMeta, Rect, Size, Utf8Range};
+
+    fn rectangle(x: f64, width: f64, color: Color) -> Operation {
+        Operation::Path {
+            bounds: Rect {
+                x,
+                y: 0.0,
+                width,
+                height: 4.0,
+            },
+            data: format!("M {x} 0 L {} 0 L {} 4 L {x} 4 Z", x + width, x + width),
+            fill: Some(color),
+            fill_rule: FillRule::NonZero,
+            stroke: None,
+            meta: OperationMeta::default(),
+        }
+    }
+
+    fn render(operations: Vec<Operation>) -> Pixmap {
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 8.0,
+                height: 4.0,
+            },
+            operations,
+        });
+        let png = render_first_page_png(&scene, |_| None).unwrap();
+        Pixmap::from_png(Cursor::new(png)).unwrap()
+    }
+
+    fn pixel(image: &Pixmap, x: usize, y: usize) -> &[u8] {
+        let offset = (y * usize::from(image.width()) + x) * 4;
+        &image.data_as_u8_slice()[offset..offset + 4]
+    }
+
+    fn near(actual: &[u8], expected: [f64; 4]) {
+        // One output quantization level, independent of any PDF rasterizer.
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert!(
+                (f64::from(*actual) - expected).abs() <= 1.0,
+                "actual={actual}, expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn quality_opaque_interior_preserves_srgb_channels() {
+        let image = render(vec![rectangle(
+            1.0,
+            4.0,
+            Color {
+                r: 23.0 / 255.0,
+                g: 37.0 / 255.0,
+                b: 84.0 / 255.0,
+                a: 1.0,
+            },
+        )]);
+        near(pixel(&image, 2, 2), [23.0, 37.0, 84.0, 255.0]);
+        near(pixel(&image, 0, 2), [255.0; 4]);
+    }
+
+    #[test]
+    fn quality_fractional_edge_matches_rectangle_area() {
+        let image = render(vec![rectangle(
+            0.25,
+            2.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+        )]);
+        // Unit-square intersection areas are .75, 1, .25 at this scanline.
+        near(pixel(&image, 0, 2), [63.75, 63.75, 63.75, 255.0]);
+        near(pixel(&image, 1, 2), [0.0, 0.0, 0.0, 255.0]);
+        near(pixel(&image, 2, 2), [191.25, 191.25, 191.25, 255.0]);
+    }
+
+    #[test]
+    fn quality_fractional_page_clips_overflow_to_physical_extent() {
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![rectangle(
+                0.0,
+                8.0,
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+            )],
+        });
+        let png = render_first_page_png(&scene, |_| None).unwrap();
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        // Ceil-sized raster padding is white. Coverage belongs to the exact
+        // physical page: .25 on the right, .5 below, .125 at their corner.
+        near(pixel(&image, 2, 1), [191.25, 191.25, 191.25, 255.0]);
+        near(pixel(&image, 1, 3), [127.5, 127.5, 127.5, 255.0]);
+        near(pixel(&image, 2, 3), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn quality_fractional_page_clip_also_bounds_images() {
+        let mut black = Pixmap::new(1, 1);
+        black
+            .data_as_u8_slice_mut()
+            .copy_from_slice(&[0, 0, 0, 255]);
+        let resource = black.into_png().unwrap();
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Image {
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 8.0,
+                    height: 4.0,
+                },
+                resource: "black-png".into(),
+                meta: OperationMeta::default(),
+            }],
+        });
+        let png =
+            render_first_page_png_with_images(&scene, |_| None, |_| Some(resource.as_slice()))
+                .unwrap();
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        near(pixel(&image, 2, 1), [191.25, 191.25, 191.25, 255.0]);
+        near(pixel(&image, 1, 3), [127.5, 127.5, 127.5, 255.0]);
+        near(pixel(&image, 2, 3), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn quality_fractional_page_aligned_shape_does_not_double_antialias() {
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Path {
+                bounds: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 2.25,
+                    height: 3.5,
+                },
+                data: "M 0 0 L 2.25 0 L 2.25 3.5 L 0 3.5 Z".into(),
+                fill: Some(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }),
+                fill_rule: FillRule::NonZero,
+                stroke: None,
+                meta: OperationMeta::default(),
+            }],
+        });
+        let png = render_first_page_png(&scene, |_| None).unwrap();
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        // Intersection of identical geometry is the same geometry; coverage
+        // must not be multiplied by the fractional clip coverage again.
+        near(pixel(&image, 2, 1), [191.25, 191.25, 191.25, 255.0]);
+        near(pixel(&image, 1, 3), [127.5, 127.5, 127.5, 255.0]);
+        near(pixel(&image, 2, 3), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn quality_page_geometry_clips_curve_and_stroke() {
+        let page = KurboRect::new(0.0, 0.0, 2.25, 3.5);
+        let curved = BezPath::from_svg("M 0 0 Q 4 0 4 2 L 4 4 L 0 4 Z").unwrap();
+        let clipped = clip_page_geometry(&curved, page).unwrap();
+        assert!(inside_page(clipped.bounding_box(), page));
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Path {
+                bounds: Rect {
+                    x: 0.0,
+                    y: 1.5,
+                    width: 4.0,
+                    height: 1.0,
+                },
+                data: "M 0 2 L 4 2".into(),
+                fill: None,
+                fill_rule: FillRule::NonZero,
+                stroke: Some(crate::Stroke {
+                    width: 1.0,
+                    color: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
+                }),
+                meta: OperationMeta::default(),
+            }],
+        });
+        let image = Pixmap::from_png(Cursor::new(
+            render_first_page_png(&scene, |_| None).unwrap(),
+        ))
+        .unwrap();
+        // Half-height stroke intersecting a quarter-width terminal pixel.
+        near(pixel(&image, 2, 1), [223.125, 223.125, 223.125, 255.0]);
+        near(pixel(&image, 2, 2), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn quality_close_then_line_retains_subpath_current_point() {
+        let render_svg = |data: &str| {
+            let scene = DocumentScene::new(Page {
+                size: Size {
+                    width: 2.25,
+                    height: 3.5,
+                },
+                operations: vec![Operation::Path {
+                    bounds: Rect {
+                        x: 0.0,
+                        y: 1.0,
+                        width: 4.0,
+                        height: 2.0,
+                    },
+                    data: data.into(),
+                    fill: Some(Color::default()),
+                    fill_rule: FillRule::NonZero,
+                    stroke: None,
+                    meta: OperationMeta::default(),
+                }],
+            });
+            render_first_page_png(&scene, |_| None).unwrap()
+        };
+        let continued = render_svg("M -1 1 L 3 1 L 3 2 Z L 3 3 L -1 3 Z");
+        let explicit = render_svg("M -1 1 L 3 1 L 3 2 Z M -1 1 L 3 3 L -1 3 Z");
+        assert_eq!(
+            continued, explicit,
+            "Z must restore the prior subpath start before L"
+        );
+    }
+
+    #[test]
+    fn quality_boundary_expansion_budgets_reject_before_work() {
+        let huge = BezPath::from_svg("M 0 0 C 999999 999999 -999999 -999999 4 4 Z").unwrap();
+        assert!(matches!(
+            bounded_page_flatten(&huge),
+            Err(RasterError::GeometryBudget("flattened vertices"))
+        ));
+        let mut many = BezPath::new();
+        many.move_to((0.0, 0.0));
+        for _ in 0..4096 {
+            many.line_to((1.0, 1.0));
+        }
+        assert!(matches!(
+            bounded_page_flatten(&many),
+            Err(RasterError::GeometryBudget("input elements"))
+        ));
+        let mut context = RenderContext::new(4, 4);
+        let line = BezPath::from_svg("M 0 2 L 8 2").unwrap();
+        assert!(matches!(
+            paint_page_stroke(
+                &mut context,
+                &line,
+                &KurboStroke::new(1_000_000.0),
+                KurboRect::new(0.0, 0.0, 2.25, 3.5)
+            ),
+            Err(RasterError::GeometryBudget("stroke expansion"))
+        ));
+    }
+
+    #[test]
+    fn quality_page_geometry_clips_positioned_ahem_outline() {
+        const AHEM: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/text-scene/Ahem.ttf"
+        ));
+        let face = ttf_parser::Face::parse(AHEM, 0).unwrap();
+        let id = face.glyph_index('R').unwrap().0;
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Text {
+                text: "R".into(),
+                font: "ahem".into(),
+                font_size: 4.0,
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                },
+                glyphs: vec![SceneGlyph {
+                    id: u32::from(id),
+                    x: 0.0,
+                    y: 3.2,
+                    advance: 4.0,
+                    text_range: Some(Utf8Range { start: 0, end: 1 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let png = render_first_page_png(&scene, |_| {
+            Some(RasterFontResource {
+                bytes: AHEM,
+                face_index: 0,
+                variations: &[],
+                synthetic_bold: false,
+            })
+        })
+        .unwrap();
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        near(pixel(&image, 2, 1), [191.25, 191.25, 191.25, 255.0]);
+        near(pixel(&image, 1, 3), [127.5, 127.5, 127.5, 255.0]);
+        near(pixel(&image, 2, 3), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn quality_translucent_overlap_matches_source_over() {
+        let image = render(vec![
+            rectangle(
+                0.0,
+                4.0,
+                Color {
+                    r: 1.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                },
+            ),
+            rectangle(
+                2.0,
+                4.0,
+                Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 1.0,
+                    a: 0.5,
+                },
+            ),
+        ]);
+        near(pixel(&image, 1, 2), [255.0, 127.5, 127.5, 255.0]);
+        near(pixel(&image, 3, 2), [127.5, 63.75, 191.25, 255.0]);
+    }
+
+    #[test]
+    fn quality_repeated_low_alpha_preserves_accumulated_coverage() {
+        let image = render(
+            (0..32)
+                .map(|_| {
+                    rectangle(
+                        0.0,
+                        4.0,
+                        Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0 / 255.0,
+                        },
+                    )
+                })
+                .collect(),
+        );
+        let expected = 255.0 * (254.0_f64 / 255.0).powi(32);
+        let actual = pixel(&image, 2, 2);
+        eprintln!("low-alpha32 actual={actual:?}, analytic={expected:.8}");
+        near(actual, [expected, expected, expected, 255.0]);
+    }
+
+    #[test]
+    fn quality_synthetic_bold_opacity_is_applied_once() {
+        const FONT: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"
+        ));
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 64.0,
+                height: 64.0,
+            },
+            operations: vec![Operation::Text {
+                text: "notdef".into(),
+                font: "fixture".into(),
+                font_size: 32.0,
+                color: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                },
+                glyphs: vec![SceneGlyph {
+                    id: 0,
+                    x: 8.0,
+                    y: 40.0,
+                    advance: 20.0,
+                    text_range: Some(Utf8Range { start: 0, end: 6 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let png = render_first_page_png(&scene, |_| {
+            Some(RasterFontResource {
+                bytes: FONT,
+                face_index: 0,
+                variations: &[],
+                synthetic_bold: true,
+            })
+        })
+        .unwrap();
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        let mut covered = 0;
+        for rgba in image.data_as_u8_slice().chunks_exact(4) {
+            // A .5-opacity black group over white cannot darken below 127.5,
+            // even where synthetic-bold stroke overlaps the glyph fill.
+            assert!(rgba[..3].iter().all(|value| *value >= 127));
+            // Values above 128 can be antialiased edge pixels with coverage
+            // below one; they cannot assert the fully covered 127.5 result.
+            if rgba[0] <= 128 {
+                near(rgba, [127.5, 127.5, 127.5, 255.0]);
+                covered += 1;
+            }
+        }
+        assert!(
+            covered > 10,
+            "fixture must exercise fully covered glyph pixels"
+        );
     }
 }

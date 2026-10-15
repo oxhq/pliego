@@ -1621,6 +1621,148 @@ mod tests {
 
     use super::*;
 
+    /// Trusted retained-corpus diagnosis only. This is not a public preview profile
+    /// and cannot qualify the ordinary 96 DPI product gate.
+    #[test]
+    #[ignore = "requires explicit retained input and fresh output diagnostic paths"]
+    fn diagnostic_symmetric_coverage() {
+        use std::fs;
+        use std::path::PathBuf;
+        use vello_cpu::kurbo::{Affine, BezPath};
+
+        let input_path = PathBuf::from(
+            std::env::var_os("PLIEGO_DIAGNOSTIC_INPUT")
+                .expect("PLIEGO_DIAGNOSTIC_INPUT is required"),
+        );
+        let output_path = PathBuf::from(
+            std::env::var_os("PLIEGO_DIAGNOSTIC_OUTPUT")
+                .expect("PLIEGO_DIAGNOSTIC_OUTPUT is required"),
+        );
+        assert!(!output_path.exists(), "diagnostic output must be fresh");
+        assert_eq!(input_path.file_name(), Some(std::ffi::OsStr::new("input")));
+        // Match production authority: the job root has a protected private DACL;
+        // input inherits it and must be bound through that protected parent.
+        let job = crate::session::BoundDirectory::open_private(
+            input_path.parent().expect("input must have a job parent").to_path_buf(),
+        ).unwrap();
+        let bound = job.open_child(std::ffi::OsStr::new("input")).unwrap();
+        let manifest = fs::read(input_path.join("bundle.json")).unwrap();
+        let manifest_hash = content_address(&manifest);
+        let (encoded, source) =
+            super::super::preview::load_bundle_for_diagnostic(&bound, &manifest_hash).unwrap();
+        // Exercise normal admission on the exact retained input before allowing
+        // this separate, scale-aware trusted-corpus diagnostic budget.
+        let public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        check_preview_geometry_budget(public.pages.iter().map(|page| page.size_app_units)).unwrap();
+        let mut input = decode_pdf_adapter_input(&encoded).unwrap();
+        assert!(input.scene.pages.len() <= 13, "diagnostic page limit");
+        assert!(input.fonts.values().all(|font| font.variations.is_empty()));
+        assert!(
+            encoded
+                .resources
+                .values()
+                .all(|resource| resource.media_type == FONT_MEDIA_TYPE
+                    || resource.media_type == "image/png")
+        );
+        let mut total_pixels = 0_u64;
+        for page in &mut input.scene.pages {
+            // Preserve the exact physical extent and its paint clip. Paper-edge
+            // padding belongs outside rendering, identically for native and PDF.
+            page.size.width *= 4.0;
+            page.size.height *= 4.0;
+            assert!(page.size.width.ceil() <= f64::from(u16::MAX));
+            assert!(page.size.height.ceil() <= f64::from(u16::MAX));
+            let pixels = (page.size.width.ceil() as u64)
+                .checked_mul(page.size.height.ceil() as u64)
+                .unwrap();
+            assert!(pixels <= 16_000_000, "diagnostic per-page pixel limit");
+            total_pixels = total_pixels.checked_add(pixels).unwrap();
+            assert!(total_pixels <= 200_000_000, "diagnostic total pixel limit");
+            let scale_rect = |rect: &mut Rect| {
+                rect.x *= 4.0;
+                rect.y *= 4.0;
+                rect.width *= 4.0;
+                rect.height *= 4.0;
+            };
+            for operation in &mut page.operations {
+                match operation {
+                    Operation::Text {
+                        font_size, glyphs, ..
+                    } => {
+                        *font_size *= 4.0;
+                        for glyph in glyphs {
+                            glyph.x *= 4.0;
+                            glyph.y *= 4.0;
+                            glyph.advance *= 4.0;
+                        }
+                    },
+                    Operation::Path {
+                        bounds,
+                        data,
+                        stroke,
+                        ..
+                    } => {
+                        scale_rect(bounds);
+                        let path = BezPath::from_svg(data).unwrap();
+                        *data = (Affine::scale(4.0) * path).to_svg();
+                        if let Some(stroke) = stroke {
+                            stroke.width *= 4.0;
+                        }
+                    },
+                    Operation::Image { bounds, .. } | Operation::Link { bounds, .. } => {
+                        scale_rect(bounds);
+                    },
+                }
+            }
+        }
+        let pages = render_pages_png_with_images(
+            &input.scene,
+            |identity| {
+                let font = input.fonts.get(identity)?;
+                Some(RasterFontResource {
+                    bytes: &encoded.resources.get(&font.resource)?.bytes,
+                    face_index: font.face_index,
+                    variations: &[],
+                    synthetic_bold: font.synthetic_bold,
+                })
+            },
+            |resource| {
+                encoded
+                    .resources
+                    .get(resource)
+                    .map(|entry| entry.bytes.as_slice())
+            },
+        )
+        .unwrap();
+        fs::create_dir(&output_path).unwrap();
+        let mut descriptors = Vec::new();
+        for (index, bytes) in pages.iter().enumerate() {
+            let name = format!("page-{:04}-384.png", index + 1);
+            fs::write(output_path.join(&name), bytes).unwrap();
+            descriptors.push(serde_json::json!({
+                "page": index + 1, "path": name, "sha256": content_address(bytes),
+                "bytes": bytes.len(), "width": input.scene.pages[index].size.width.ceil() as u64,
+                "height": input.scene.pages[index].size.height.ceil() as u64,
+                "physical_scaled_width": input.scene.pages[index].size.width,
+                "physical_scaled_height": input.scene.pages[index].size.height,
+            }));
+        }
+        let report = serde_json::json!({
+            "schema": "pliego.diagnostic-symmetric-coverage", "version": 1,
+            "diagnostic_only": true, "native_scale": 4, "comparison_dpi": 96,
+            "source": source, "source_commit": option_env!("PLIEGO_SOURCE_COMMIT"),
+            "test_binary_sha256": content_address(&fs::read(std::env::current_exe().unwrap()).unwrap()),
+            "paper_padding": "external only: pad native AND PDF from ceil(original CSS extent * 4) to ceil(original CSS extent) * 4; white right/bottom only",
+            "comparison_required": "native AND PDF preserve physical scaled extent and exact paint clip; identical external white padding, then RGB BOX 4:1 on BOTH",
+            "total_pixels": total_pixels, "pages": descriptors,
+        });
+        fs::write(
+            output_path.join("diagnostic.json"),
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+
     const FONT_RESOURCE: &str =
         "sha256:bf0cf8c8fff21d37f18617edb5677ed60cd2ea9dae07bfc8571d9f11da706a00";
     const IMAGE_RESOURCE: &str =

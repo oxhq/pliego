@@ -160,6 +160,14 @@ fn execute_bound(
     Ok(receipt)
 }
 
+#[cfg(test)]
+pub(super) fn load_bundle_for_diagnostic(
+    input: &BoundDirectory,
+    expected_hash: &str,
+) -> Result<(EncodedProfileNullScene, serde_json::Value), String> {
+    load_bundle(input, expected_hash)
+}
+
 fn load_bundle(
     input: &BoundDirectory,
     expected_hash: &str,

@@ -54,6 +54,35 @@ coverage gate would require a fixed symmetric profile, damaged-page sensitivity
 controls and representative native-scale visual checks. Geometry/identity and
 same-PDF delivery are established separately from raster fidelity.
 
+## Raster precision and physical page clipping
+
+The development raster selects the floating-point quality pipeline. This preserves
+repeated low-alpha paint accumulation: an analytic 32-overlay fixture rounds to 225,
+where the earlier byte pipeline produced 223. It does not change positioned glyphs
+to compensate for a particular PDF reader's hinting or pixel snapping.
+
+Paint crossing a fractional physical page edge is intersected geometrically before
+rasterization. Multiplying two antialias coverage masks incorrectly darkened an
+already aligned edge. Crossing paths use linear approximation with a maximum
+1/1024 CSS-pixel interpolation error; stroke outlines and positioned font outlines
+are clipped with the same rule. Images retain their original paint transform.
+
+Crossing-path work has explicit admission limits: 4096 input elements, 32768 planned
+linear vertices, coordinate magnitude at most one million CSS pixels, and bounded
+stroke expansion. Complex crossing strokes can reject even when the original scene
+is otherwise valid. These limits do not bound all font outline acquisition or
+inside-page backend processing. Color, bitmap and SVG glyph representations reject
+before outline bounds can establish admission. Ordinary static outline fonts retain
+the original glyph positions and fill/stroke order.
+
+Ordinary-view qualification remains open. The same frozen ledger PDF produces
+Splash and Cairo glyph-region rasters whose mean absolute RGB difference exceeds
+16; a single native raster cannot be within the existing local limit of 8 of both.
+Fractional filled-rectangle edges also differ between these readers. A supported
+matching-preview claim therefore needs an explicit reader/profile decision, with
+independent geometry and damaged-page controls. Existing whole-page and local
+threshold failures remain evidence; no new profile is activated by these fixes.
+
 ## SDK and review boundary
 
 `PreviewEngine` negotiates the separate capability and stages hash-bound snapshots;
