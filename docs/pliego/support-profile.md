@@ -262,6 +262,10 @@ diagnostics; the path field alone is not retained-evidence proof.
 
 ## Verification boundary
 
+The [product execution guide](execution-guide.md) connects the bounded
+render/review/delivery workflow to implementation checks and retained evidence.
+It does not activate a new fidelity profile or replace the release gates.
+
 The release matrix builds, packages, and checks the unpacked engine API on every
 published target. Focused fixtures cover document pagination, text extraction,
 fonts, tables, resource policy, PDF structure, and repeatability. Composer checks

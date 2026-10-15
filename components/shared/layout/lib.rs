@@ -1208,6 +1208,8 @@ pub struct PendingRestyle {
     pub damage: RestyleDamage,
 }
 
+const FRAGMENT_TYPE_MASK: usize = 0b11;
+
 /// The type of fragment that a scroll root is created for.
 ///
 /// This can only ever grow to maximum 4 entries. That's because we cram the value of this enum
@@ -1234,12 +1236,16 @@ impl From<Option<PseudoElement>> for FragmentType {
 }
 
 pub fn combine_id_with_fragment_type(id: usize, fragment_type: FragmentType) -> u64 {
-    debug_assert_eq!(id & (fragment_type as usize), 0);
+    assert_eq!(
+        id & FRAGMENT_TYPE_MASK,
+        0,
+        "fragment IDs reserve their low two bits for FragmentType",
+    );
     (id as u64) | (fragment_type as u64)
 }
 
 pub fn node_id_from_scroll_id(id: usize) -> usize {
-    id & !3
+    id & !FRAGMENT_TYPE_MASK
 }
 
 #[derive(Clone, Debug, MallocSizeOf)]
@@ -1301,8 +1307,9 @@ impl ImageAnimationState {
             return false;
         }
         let time_interval_since_last_update = now - self.frame_start_time;
-        let mut remain_time_interval = time_interval_since_last_update -
-            self.image
+        let mut remain_time_interval = time_interval_since_last_update
+            - self
+                .image
                 .frames
                 .get(self.active_frame)
                 .unwrap()
@@ -1466,7 +1473,63 @@ mod test {
 
     use pixels::{CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, Repeat};
 
-    use crate::ImageAnimationState;
+    use crate::{
+        FRAGMENT_TYPE_MASK, FragmentType, ImageAnimationState, combine_id_with_fragment_type,
+        node_id_from_scroll_id,
+    };
+
+    #[test]
+    fn fragment_identity_preserves_legacy_tags_and_round_trips() {
+        for node_id in [0, 0x1000, usize::MAX & !FRAGMENT_TYPE_MASK] {
+            let mut encoded = Vec::new();
+            for (fragment_type, low_bits) in [
+                (FragmentType::FragmentBody, 0),
+                (FragmentType::BeforePseudoContent, 1),
+                (FragmentType::AfterPseudoContent, 2),
+            ] {
+                let id = combine_id_with_fragment_type(node_id, fragment_type);
+                assert_eq!(id, node_id as u64 | low_bits);
+                assert_eq!(node_id_from_scroll_id(id as usize), node_id);
+                encoded.push(id);
+            }
+            encoded.sort_unstable();
+            encoded.dedup();
+            assert_eq!(encoded.len(), 3);
+        }
+    }
+
+    #[test]
+    fn fragment_identity_rejects_every_reserved_bit_for_every_legacy_tag() {
+        for low_bits in 1..=FRAGMENT_TYPE_MASK {
+            for fragment_type in [
+                FragmentType::FragmentBody,
+                FragmentType::BeforePseudoContent,
+                FragmentType::AfterPseudoContent,
+            ] {
+                assert!(
+                    std::panic::catch_unwind(|| {
+                        combine_id_with_fragment_type(0x1000 | low_bits, fragment_type)
+                    })
+                    .is_err(),
+                    "accepted reserved bits {low_bits} for {fragment_type:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fragment_identity_rejects_body_id_that_would_alias_before() {
+        assert_eq!(
+            combine_id_with_fragment_type(0x1000, FragmentType::BeforePseudoContent),
+            0x1001,
+        );
+        assert!(
+            std::panic::catch_unwind(|| {
+                combine_id_with_fragment_type(0x1001, FragmentType::FragmentBody)
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn test_animated_image_update() {
