@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * Real native product gate, never a fake backend.
- * Usage: php production_review_test.php <native-executable> <fresh-evidence-dir> [Ahem.ttf]
+ * Usage: php production_review_test.php <native-executable> <fresh-evidence-dir> [Ahem.ttf] [--png-fixture MANIFEST]
  * PLIEGO_TEST_AUTOLOAD: existing installed consumer vendor/autoload.php (required).
  * PLIEGO_TEST_SOURCE_ROOT: optional explicit checkout mapping for development only.
  * No installs, live application boot, database, cleanup, or publication. Evidence is retained
@@ -73,10 +73,11 @@ function productJobs(string $root): array
 }
 
 // Refuse reuse before loading any application dependencies or spawning a process.
-if ($argc < 3 || $argc > 4) {
-    fwrite(STDERR, "Usage: php production_review_test.php <native-executable> <fresh-evidence-dir> [Ahem.ttf]\n");
+if (! in_array($argc, [3, 4, 6], true) || ($argc === 6 && $argv[4] !== '--png-fixture')) {
+    fwrite(STDERR, "Usage: php production_review_test.php <native-executable> <fresh-evidence-dir> [Ahem.ttf] [--png-fixture MANIFEST]\n");
     exit(2);
 }
+$pngFixture = $argc === 6 ? $argv[5] : null;
 $native = realpath($argv[1]);
 productExpect(is_string($native) && is_file($native) && ! is_link($argv[1]), 'native executable must exist');
 productExpect(preg_match('/\.(?:bat|cmd|php)$/i', $native) !== 1, 'gate requires the actual native executable');
@@ -174,6 +175,68 @@ p { margin:0 20px 20px; line-height:20px; }
 <section class="page second"><p>SECOND PAGE</p><div class="line blue"></div><div class="border"></div></section>
 </body></html>
 HTML;
+    $assets = ['Ahem.ttf' => $root.'/assets/Ahem.ttf'];
+    $pngManifest = null;
+    if ($pngFixture !== null) {
+        $manifestPath = realpath($pngFixture);
+        productExpect(is_string($manifestPath) && is_file($manifestPath), 'PNG fixture manifest missing');
+        $manifestBytes = file_get_contents($manifestPath);
+        $pngManifest = json_decode($manifestBytes, true, 512, JSON_THROW_ON_ERROR);
+        productExpect(($pngManifest['schema'] ?? null) === 'pliego.png96-fixture'
+            && ($pngManifest['version'] ?? null) === 1 && ($pngManifest['id'] ?? null) === 'png96-basic-v1', 'unsupported PNG fixture');
+        productExpect(count($pngManifest['page'] ?? []) === 3, 'PNG fixture page keys differ');
+        foreach (['width' => 816, 'height' => 1056, 'margin' => 48] as $key => $value) {
+            productExpect(($pngManifest['page'][$key] ?? null) === $value, 'PNG fixture page must preserve Letter/48px request');
+        }
+        productWrite($root.'/png-fixture.json', $manifestBytes);
+        $report['png_fixture'] = ['manifest' => productDescriptor($manifestPath), 'retained' => productDescriptor($root.'/png-fixture.json'), 'id' => $pngManifest['id']];
+        $report['expected_pdf_text'] = [];
+        $report['expected_pixel_anchors'] = (object) [];
+        $report['scope'] = 'Separate PNG96 real Blade generation, native replay, image resource integrity and exact same-PDF delivery; independent PNG96 acceptance required.';
+        $assets = [];
+        $assetInfo = [];
+        foreach ($pngManifest['assets'] as $asset) {
+            $name = $asset['name'];
+            productExpect(is_string($name) && preg_match('/^[a-z0-9-]+\.png$/D', $name) === 1 && ! isset($assetInfo[$name]), 'unsafe/duplicate PNG fixture name');
+            productExpect($asset['path'] === 'assets/'.$name, 'unsafe PNG fixture path');
+            $path = dirname($manifestPath).'/'.$asset['path'];
+            $bytes = file_get_contents($path);
+            productExpect(is_string($bytes) && strlen($bytes) === $asset['bytes'] && 'sha256:'.hash('sha256', $bytes) === $asset['sha256'], 'PNG fixture bytes differ');
+            $size = getimagesizefromstring($bytes);
+            productExpect(is_array($size) && $size[2] === IMAGETYPE_PNG && $size[0] === $asset['width'] && $size[1] === $asset['height'], 'PNG fixture dimensions/type differ');
+            productExpect(count($asset['rgba_pixels']) === $asset['width'] * $asset['height'], 'PNG fixture authored pixel count differs');
+            productWrite($root.'/assets/'.$name, $bytes);
+            $assets[$name] = $root.'/assets/'.$name;
+            $assetInfo[$name] = $asset;
+            $report['png_fixture']['assets'][$name] = productDescriptor($root.'/assets/'.$name);
+        }
+        productExpect(count($assets) >= 2, 'PNG fixture requires distinct assets for swap control');
+        $elements = [];
+        $firstImage = true;
+        foreach ($pngManifest['paints'] as $paint) {
+            foreach (['x', 'y', 'width', 'height'] as $key) {
+                productExpect((is_int($paint[$key]) || is_float($paint[$key])) && is_finite((float) $paint[$key]), 'PNG fixture geometry must be finite');
+            }
+            productExpect($paint['width'] > 0 && $paint['height'] > 0, 'PNG fixture paint must have positive extent');
+            $left = (string) $paint['x'];
+            if ($paint['kind'] === 'image' && $firstImage) {
+                $left = '{{ '.$left.' + ($number === 42 ? 0 : 1) }}';
+                $firstImage = false;
+            }
+            $style = 'position:absolute;left:'.$left.'px;top:'.$paint['y'].'px;width:'.$paint['width'].'px;height:'.$paint['height'].'px;';
+            if ($paint['kind'] === 'image') {
+                productExpect(isset($assetInfo[$paint['asset']]), 'PNG paint references unknown asset');
+                $elements[] = '<img src="'.$paint['asset'].'" style="'.$style.'display:block">';
+            } else {
+                productExpect($paint['kind'] === 'rectangle' && count($paint['rgba']) === 4, 'unsupported PNG fixture paint');
+                foreach ($paint['rgba'] as $channel) productExpect(is_int($channel) && $channel >= 0 && $channel <= 255, 'invalid authored color');
+                [$r, $g, $b, $a] = $paint['rgba'];
+                $elements[] = '<div style="'.$style.'background:rgba('.$r.','.$g.','.$b.','.($a / 255).')"></div>';
+            }
+        }
+        productExpect(! $firstImage, 'PNG fixture contains no image paints');
+        $blade = '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0}</style></head><body>'.implode('', $elements).'</body></html>';
+    }
     productWrite($root.'/views/review.blade.php', $blade);
     $report['fixture'] = productDescriptor($root.'/views/review.blade.php');
 
@@ -217,7 +280,8 @@ HTML;
     $views = new Factory($resolver, new FileViewFinder($files, [$root.'/views']), new Dispatcher($app));
     $views->setContainer($app);
     $documents = new DocumentFactory($views, new DocumentEngine([$native], $root.'/jobs', 180, 180), new RenderOptions, $filesystems, 'gate');
-    $pending = $documents->view('review', ['number' => 42])->asset('Ahem.ttf', $root.'/assets/Ahem.ttf');
+    $pending = $documents->view('review', ['number' => 42]);
+    foreach ($assets as $name => $path) $pending->asset($name, $path);
     $render = $pending->render();
     $jobs = productJobs($root.'/jobs');
     productExpect(count($jobs) === 1, 'initial generation did not create exactly one render job');
@@ -232,7 +296,8 @@ HTML;
     productExpect(is_string($sceneBytes), 'cannot retain canonical scene');
     productWrite($root.'/frozen-scene.json', $sceneBytes);
     $scene = json_decode($sceneBytes, true, 512, JSON_THROW_ON_ERROR);
-    productExpect(count($scene['pages'] ?? []) === 2, 'fixture must produce exactly two canonical pages');
+    $expectedPages = $pngManifest === null ? 2 : 1;
+    productExpect(count($scene['pages'] ?? []) === $expectedPages, 'fixture canonical page count differs');
     $paintKinds = [];
     $paintColors = [];
     $sceneText = '';
@@ -247,15 +312,31 @@ HTML;
             }
         }
     }
-    productExpect(in_array('text', $paintKinds, true) && in_array('path', $paintKinds, true), 'fixture lost text or path paint');
-    foreach ($report['expected_pdf_text'] as $fact) {
-        productExpect(str_contains($sceneText, $fact), 'canonical scene lost authored text: '.$fact);
-    }
-    foreach ([[220, 38, 38], [37, 99, 235], [22, 101, 52]] as [$r, $g, $b]) {
-        productExpect(in_array(['r' => $r, 'g' => $g, 'b' => $b, 'a' => 255], $paintColors, true), 'fixture lost a colored path or solid border');
+    if ($pngManifest === null) {
+        productExpect(in_array('text', $paintKinds, true) && in_array('path', $paintKinds, true), 'fixture lost text or path paint');
+        foreach ($report['expected_pdf_text'] as $fact) {
+            productExpect(str_contains($sceneText, $fact), 'canonical scene lost authored text: '.$fact);
+        }
+        foreach ([[220, 38, 38], [37, 99, 235], [22, 101, 52]] as [$r, $g, $b]) {
+            productExpect(in_array(['r' => $r, 'g' => $g, 'b' => $b, 'a' => 255], $paintColors, true), 'fixture lost a colored path or solid border');
+        }
+    } else {
+        productExpect(! in_array('text', $paintKinds, true), 'PNG fixture unexpectedly captured text/font');
+        $captured = array_values(array_filter($scene['pages'][0]['operations'], static fn (array $op): bool => $op['type'] === 'image'));
+        $authored = array_values(array_filter($pngManifest['paints'], static fn (array $paint): bool => $paint['kind'] === 'image'));
+        productExpect(count($captured) === count($authored), 'PNG fixture lost/added image operations');
+        foreach ($authored as $index => $paint) {
+            $op = $captured[$index];
+            productExpect($op['resource'] === $assetInfo[$paint['asset']]['sha256'] && $op['media_type'] === 'image/png', 'captured PNG resource differs from authored bytes');
+            foreach (['x', 'y', 'width', 'height'] as $key) {
+                $expected = (int) round(($paint[$key] + (in_array($key, ['x', 'y'], true) ? 48 : 0)) * 60);
+                productExpect($op['bounds'][$key] === $expected, 'captured PNG bounds differ: '.$paint['id'].'.'.$key);
+            }
+        }
+        $report['checks']['png_authored_capture'] = ['image_count' => count($captured), 'operations' => $captured];
     }
     $preview = (new PreviewEngine([$native], $root.'/previews', 180))->preview($render);
-    productExpect(count($preview->receipt['pages']) === 2, 'native preview must produce two pages');
+    productExpect(count($preview->receipt['pages']) === $expectedPages, 'native preview page count differs');
     productExpect(productJobs($root.'/jobs') === $jobs, 'preview recaptured the document');
     $review = $preview->approve();
     $review->assertCurrent($render);
@@ -307,8 +388,33 @@ HTML;
         }
     }
     productExpect(productJobs($root.'/jobs') === $jobs, 'tamper controls rerendered');
+    if ($pngManifest !== null) {
+        $target = $render->deliveryPath.'/resources/'.substr($assetInfo[$authored[0]['asset']]['sha256'], 7);
+        $originalImage = file_get_contents($target);
+        $swap = null;
+        foreach ($assets as $name => $path) if ($assetInfo[$name]['sha256'] !== $assetInfo[$authored[0]['asset']]['sha256']) { $swap = file_get_contents($path); break; }
+        productExpect(is_string($originalImage) && is_string($swap), 'image controls require distinct valid PNG resources');
+        foreach (['missing', 'swapped', 'corrupted'] as $control) {
+            try {
+                if ($control === 'missing') unlink($target);
+                elseif ($control === 'swapped') productWrite($target, $swap);
+                else { $broken = $originalImage; $at = intdiv(strlen($broken), 2); $broken[$at] = chr(ord($broken[$at]) ^ 1); productWrite($target, $broken); }
+                productReject(fn () => (new PreviewEngine([$native], $root.'/previews', 180))->preview($render), 'image-'.$control.'-before-replay-sdk', $report['checks']);
+                productReject(fn () => $preview->approve(), 'image-'.$control.'-before-review', $report['checks']);
+                productReject(fn () => $pending->storeResult($review->result(), 'image-'.$control.'.pdf'), 'image-'.$control.'-before-store', $report['checks']);
+                productReject(fn () => $pending->downloadResult($review->result()), 'image-'.$control.'-before-download', $report['checks']);
+                productExpect(! $filesystems->disk('gate')->exists('image-'.$control.'.pdf'), 'image tamper wrote a durable target');
+            } finally { productWrite($target, $originalImage); }
+        }
+        productExpect(productJobs($root.'/jobs') === $jobs, 'image controls rerendered');
+    }
     // Explicit regeneration is a separate negative-control job, not part of the one-render workflow.
-    $new = $documents->view('review', ['number' => 43])->asset('Ahem.ttf', $root.'/assets/Ahem.ttf')->render();
+    $regenerate = $documents->view('review', ['number' => 43]);
+    foreach ($assets as $name => $path) $regenerate->asset($name, $path);
+    $new = $regenerate->render();
+    if ($pngManifest !== null) {
+        productExpect($new->metadata['delivery']['scene']['sha256'] !== $render->metadata['delivery']['scene']['sha256'], 'PNG regeneration did not visibly change scene identity');
+    }
     productReject(fn () => $review->assertCurrent($new), 'review-does-not-bind-new-generation', $report['checks']);
     productExpect(count(productJobs($root.'/jobs')) === 2, 'regeneration control must add exactly one job');
     $report['checks']['regeneration'] = ['render_jobs_total' => 2, 'new_identity' => $new->deliveryIdentity,

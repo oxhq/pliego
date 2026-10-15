@@ -285,10 +285,11 @@ fn render_page_png<'font, 'image>(
                     })
                     .collect::<Result<Vec<_>, RasterError>>()?;
                 let font_size = raster_value(*font_size, "font_size")?;
-                let resource =
-                    resolve_font(font).ok_or_else(|| RasterError::MissingFont(font.clone()))?;
+                // Boundary inspection must use the same resolved face as painting,
+                // including across pages; a resolver is not a second font authority.
+                let cached_font = &fonts[font].0;
                 let face =
-                    ttf_parser::Face::parse(resource.bytes, resource.face_index).map_err(|_| {
+                    ttf_parser::Face::parse(cached_font.data.as_ref(), cached_font.index).map_err(|_| {
                         RasterError::UnsupportedOperation {
                             index,
                             kind: "invalid-boundary-font",

@@ -66,7 +66,7 @@ view changes the product architecture and needs an explicit decision.
 | Fonts and text | Preserve font bytes, face/variation/synthetic-bold identity, glyph IDs, positions and source cluster ranges. Test ligatures, combining marks, bidi and fallback ownership. No host fallback or output reshaping. Initial native preview rejects nonempty variations and unsupported glyph representations. |
 | Geometry | Canonical integers use 60 app units/CSS pixel; preview is nominal 96 DPI with a ceil-sized raster surface and exact physical page clipping, PDF uses 72/96 point conversion. Test fractional edges and actual outline/paint geometry independently of a reader's pixel snapping. |
 | Paint | Preserve RGBA, paint order, solid paths and supported alpha. Clipping, transforms, blend modes and unsupported graphics state must be represented and tested or rejected, never approximated silently. |
-| Images | Exact resource bytes/bounds and bounded decode. Initial preview admits PNG, including alpha; PDF-only format support does not establish preview support. |
+| Images | Exact resource bytes/bounds and bounded decode. Initial preview admits PNG, including alpha; PDF-only format support does not establish preview support. The separate [PNG96 fixture checks](png96-image-checks.md) constrain specific static RGBA8 cases without enlarging ADR 0020. |
 | Selection/accessibility | PDF text extraction uses retained clusters; PNG has no selectable text or semantic accessibility. Any overlay must derive from the same scene. No PDF/UA claim from visual or extraction success. |
 | Links | Supported canonical destinations and ownership rectangles remain PDF annotations/nonpainting metadata. Test wrapped and later-page links; overlays cannot alter raster authority. |
 

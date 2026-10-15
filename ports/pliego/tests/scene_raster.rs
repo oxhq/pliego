@@ -277,6 +277,214 @@ fn rasterizes_exact_png_resource_at_scene_bounds() {
     assert_eq!(pixel(2, 4), [255, 255, 255, 255]);
 }
 
+// Encode straight RGBA bytes directly: a Pixmap round trip would erase hidden
+// RGB at alpha zero before the decoder under test ever sees the resource.
+fn rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    assert_eq!(rgba.len(), width as usize * height as usize * 4);
+    let mut result = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], body: &[u8]| {
+        result.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        result.extend_from_slice(kind);
+        result.extend_from_slice(body);
+        let mut crc = !0_u32;
+        for byte in kind.iter().chain(body) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0_u32.wrapping_sub(crc & 1)));
+            }
+        }
+        result.extend_from_slice(&(!crc).to_be_bytes());
+    };
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &header);
+    let mut compressed =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    for row in rgba.chunks_exact(width as usize * 4) {
+        compressed.write_all(&[0]).unwrap();
+        compressed.write_all(row).unwrap();
+    }
+    chunk(b"IDAT", &compressed.finish().unwrap());
+    chunk(b"IEND", &[]);
+    result
+}
+
+const MIXED_RGBA8: [u8; 24] = [
+    255, 0, 0, 255, 0, 255, 0, 128, 255, 0, 255, 0, 0, 0, 255, 64, 249, 137, 31, 192, 19, 41, 233,
+    255,
+];
+
+fn image_test_background(size: &Size, rgb: [u8; 3]) -> Operation {
+    Operation::Path {
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: size.width,
+            height: size.height,
+        },
+        data: format!(
+            "M 0 0 L {} 0 L {} {} L 0 {} Z",
+            size.width, size.width, size.height, size.height
+        ),
+        fill: Some(Color {
+            r: f64::from(rgb[0]) / 255.0,
+            g: f64::from(rgb[1]) / 255.0,
+            b: f64::from(rgb[2]) / 255.0,
+            a: 1.0,
+        }),
+        fill_rule: FillRule::NonZero,
+        stroke: None,
+        meta: OperationMeta::default(),
+    }
+}
+
+fn assert_mixed_rgba8_pixels(size: Size, bounds: Rect, background: [u8; 3]) {
+    let source = rgba8_png(3, 2, &MIXED_RGBA8);
+    let scene = DocumentScene::new(Page {
+        operations: vec![
+            image_test_background(&size, background),
+            Operation::Image {
+                bounds: bounds.clone(),
+                resource: "mixed-rgba8".into(),
+                meta: OperationMeta::default(),
+            },
+        ],
+        size: size.clone(),
+    });
+    let png = render_first_page_png_with_images(&scene, |_| None, |_| Some(&source)).unwrap();
+    let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+    let overlap =
+        |low: f64, high: f64, pixel: f64| (high.min(pixel + 1.0) - low.max(pixel)).max(0.0);
+    for y in 0..image.height() {
+        for x in 0..image.width() {
+            let px = f64::from(x);
+            let py = f64::from(y);
+            let paper = overlap(0.0, size.width, px) * overlap(0.0, size.height, py);
+            let coverage = overlap(
+                bounds.x.max(0.0),
+                (bounds.x + bounds.width).min(size.width),
+                px,
+            ) * overlap(
+                bounds.y.max(0.0),
+                (bounds.y + bounds.height).min(size.height),
+                py,
+            );
+            // Sampling uses the ORIGINAL destination transform even when clipped.
+            let sx = (((px + 0.5 - bounds.x) * 3.0 / bounds.width).floor() as i32).clamp(0, 2);
+            let sy = (((py + 0.5 - bounds.y) * 2.0 / bounds.height).floor() as i32).clamp(0, 1);
+            let sample = &MIXED_RGBA8[(sy * 3 + sx) as usize * 4..][..4];
+            let alpha = f64::from(sample[3]) / 255.0;
+            let actual = &image.data_as_u8_slice()
+                [(usize::from(y) * usize::from(image.width()) + usize::from(x)) * 4..][..4];
+            for channel in 0..3 {
+                let base = 255.0 * (1.0 - paper) + f64::from(background[channel]) * paper;
+                // Decoder retains RGBA8 premultiplication at byte precision; the
+                // geometric coverage/compositing model itself is independent.
+                let premultiplied =
+                    (u16::from(sample[channel]) * u16::from(sample[3]) / 255) as f64;
+                let expected = premultiplied * coverage + base * (1.0 - alpha * coverage);
+                assert!(
+                    (f64::from(actual[channel]) - expected).abs() <= 1.0,
+                    "pixel ({x},{y}) channel {channel}: {} != {expected}; sample {sx},{sy}",
+                    actual[channel]
+                );
+            }
+            assert_eq!(actual[3], 255);
+        }
+    }
+}
+
+#[test]
+fn png_rgba8_preserves_alpha_orientation_and_integer_scales() {
+    for background in [[255, 255, 255], [31, 41, 55]] {
+        for (width, height) in [(3.0, 2.0), (6.0, 4.0), (6.0, 6.0)] {
+            assert_mixed_rgba8_pixels(
+                Size {
+                    width: 10.0,
+                    height: 10.0,
+                },
+                Rect {
+                    x: 1.0,
+                    y: 1.0,
+                    width,
+                    height,
+                },
+                background,
+            );
+        }
+    }
+}
+
+#[test]
+fn png_rgba8_fractional_placement_and_page_clip_preserve_original_transform() {
+    assert_mixed_rgba8_pixels(
+        Size {
+            width: 3.5,
+            height: 3.5,
+        },
+        Rect {
+            x: 0.25,
+            y: 0.25,
+            width: 6.0,
+            height: 4.0,
+        },
+        [255, 255, 255],
+    );
+    assert_mixed_rgba8_pixels(
+        Size {
+            width: 7.5,
+            height: 5.25,
+        },
+        Rect {
+            x: 1.25,
+            y: 0.5,
+            width: 6.0,
+            height: 6.0,
+        },
+        [255, 255, 255],
+    );
+}
+
+#[test]
+fn png_rgba8_paint_order_keeps_hidden_transparent_rgb_invisible() {
+    let source = rgba8_png(3, 2, &MIXED_RGBA8);
+    let size = Size {
+        width: 3.0,
+        height: 2.0,
+    };
+    let image = Operation::Image {
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 3.0,
+            height: 2.0,
+        },
+        resource: "mixed-rgba8".into(),
+        meta: OperationMeta::default(),
+    };
+    let background = image_test_background(&size, [31, 41, 55]);
+    let render = |operations| {
+        let scene = DocumentScene::new(Page {
+            size: size.clone(),
+            operations,
+        });
+        Pixmap::from_png(Cursor::new(
+            render_first_page_png_with_images(&scene, |_| None, |_| Some(&source)).unwrap(),
+        ))
+        .unwrap()
+    };
+    let hidden = render(vec![image.clone(), background.clone()]);
+    for rgba in hidden.data_as_u8_slice().chunks_exact(4) {
+        assert_eq!(rgba, [31, 41, 55, 255]);
+    }
+    let visible = render(vec![background, image]);
+    assert_eq!(&visible.data_as_u8_slice()[..4], [255, 0, 0, 255]);
+    assert_eq!(&visible.data_as_u8_slice()[8..12], [31, 41, 55, 255]);
+    assert_ne!(visible.data_as_u8_slice(), hidden.data_as_u8_slice());
+}
+
 #[test]
 fn rasterizes_all_pages_without_dom_or_layout_and_shares_resource_caches() {
     let first_image = Operation::Image {
