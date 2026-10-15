@@ -1525,6 +1525,8 @@ impl DocumentSession {
         // In particular, about:srcdoc must not expose setBoolPreference and
         // allow authored content to change the host policy above.
         preferences.servo_internals_enabled = false;
+        // Enable variation styling before shaping so capture retains the actual font instance.
+        preferences.layout_variable_fonts_enabled = true;
         preferences.fonts_host_enabled = allow_host_fonts;
         preferences.intl_locale_override = environment.locale.into();
         preferences.network_http_proxy_uri.clear();

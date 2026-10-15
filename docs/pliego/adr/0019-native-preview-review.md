@@ -29,8 +29,16 @@ validation. Private staging evidence can remain after failed publication.
 The native raster uses one CSS pixel per output pixel, nominal 96 DPI, with page
 extents rounded upward from exact app-unit integers. It preserves positioned glyphs,
 font face/synthetic-bold identity, operation RGBA, paint order, paths and admitted
-PNG/JPEG images. Nonempty font variations and unsupported image encodings fail
-rather than being approximated.
+PNG/JPEG images. Unsupported image encodings fail rather than being approximated.
+Retained variable-font design coordinates replay through the same pinned Skrifa
+normalization used by PDF: omitted axes use defaults, values clamp to axis bounds,
+and unknown tags have no effect. Exact canonical coordinates and instance identity
+remain unchanged; replay performs no shaping, inferred axis selection or font fallback.
+Nondefault variable outlines use that same normalized location for bounds and physical
+page clipping, including synthetic-bold fill/stroke order. Focused tests target
+TrueType `gvar` and nonlinear `avar` version 1 instances. A recorded development
+candidate passed the restricted 13-case/52-glyph [rectangle oracle](../variable-font-replay.md);
+this does not enlarge ADR 0020's static-font fidelity inventory.
 Links are nonpainting metadata. PNG has no text selection or semantic accessibility.
 
 PNG color conversion must preserve the original resource/profile bytes for PDF

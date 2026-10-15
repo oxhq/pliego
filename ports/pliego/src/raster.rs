@@ -2,7 +2,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, NormalizedCoord, Size as FontSize};
+use skrifa::outline::DrawSettings;
 use std::fmt;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -49,6 +53,7 @@ pub enum RasterError {
     },
     MissingFont(String),
     UnsupportedFontVariations(String),
+    InvalidFontVariations(String),
     UnsupportedOperation {
         index: usize,
         kind: &'static str,
@@ -91,6 +96,10 @@ impl fmt::Display for RasterError {
                 )
             },
             Self::MissingFont(font) => write!(formatter, "scene font resource not found: {font}"),
+            Self::InvalidFontVariations(font) => write!(
+                formatter,
+                "font instance has nonfinite or duplicate variation coordinates: {font}"
+            ),
             Self::UnsupportedFontVariations(font) => write!(
                 formatter,
                 "variable font instance is not supported by the structural raster backend: {font}"
@@ -134,6 +143,82 @@ impl fmt::Display for RasterError {
 
 impl std::error::Error for RasterError {}
 
+// Immutable resource bytes are shared across instances; normalized locations and
+// synthetic-bold identity stay keyed by the canonical font INSTANCE identifier.
+#[derive(Default)]
+struct RasterFontCache {
+    instances: HashMap<String, CachedRasterFont>,
+    blobs: HashMap<(usize, usize), Blob<u8>>,
+}
+
+struct CachedRasterFont {
+    font: FontData,
+    synthetic_bold: bool,
+    location: Vec<NormalizedCoord>,
+    normalized_bits: Vec<i16>,
+    variable_outline: bool,
+}
+
+impl RasterFontCache {
+    fn insert(
+        &mut self,
+        identity: &str,
+        resource: RasterFontResource<'_>,
+    ) -> Result<(), RasterError> {
+        let mut tags = HashSet::new();
+        if resource
+            .variations
+            .iter()
+            .any(|v| !v.value.is_finite() || !tags.insert(v.tag))
+        {
+            return Err(RasterError::InvalidFontVariations(identity.into()));
+        }
+        // A borrowed immutable slice remains stable throughout this render. The
+        // address/length pair shares exactly that resource, never its instance.
+        let key = (resource.bytes.as_ptr() as usize, resource.bytes.len());
+        let blob = self
+            .blobs
+            .entry(key)
+            .or_insert_with(|| Blob::from(resource.bytes.to_vec()))
+            .clone();
+        let font = FontData::new(blob, resource.face_index);
+        let mut location = Vec::new();
+        let mut variable_outline = false;
+        if !resource.variations.is_empty() {
+            let face = skrifa::FontRef::from_index(font.data.as_ref(), font.index)
+                .map_err(|_| RasterError::InvalidFontVariations(identity.into()))?;
+            let axes = face.axes();
+            // Same Skrifa version and design-space normalization as Krilla:
+            // defaults for omitted axes, clamp to bounds, ignore unknown tags,
+            // and apply avar (including cross-axis avar2) once for the instance.
+            location = axes
+                .location(
+                    resource
+                        .variations
+                        .iter()
+                        .map(|v| (skrifa::Tag::new(&v.tag.to_be_bytes()), v.value)),
+                )
+                .coords()
+                .to_vec();
+            // Unknown/default-only settings preserve the established default
+            // bounds and clipping path byte for byte as well as default paint.
+            variable_outline = location.iter().any(|value| value.to_bits() != 0);
+        }
+        let normalized_bits = location.iter().map(|value| value.to_bits()).collect();
+        self.instances.insert(
+            identity.into(),
+            CachedRasterFont {
+                font,
+                synthetic_bold: resource.synthetic_bold,
+                location,
+                normalized_bits,
+                variable_outline,
+            },
+        );
+        Ok(())
+    }
+}
+
 /// Rasterize the single page in a validated v1 scene without shaping or laying out text again.
 ///
 /// This compatibility entry point paints positioned glyphs and SVG paths, treats links as
@@ -163,7 +248,7 @@ pub fn render_pages_png_with_images<'font, 'image>(
     mut resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
 ) -> Result<Vec<Vec<u8>>, RasterError> {
     scene.validate().map_err(RasterError::InvalidScene)?;
-    let mut fonts = HashMap::<String, (FontData, bool)>::new();
+    let mut fonts = RasterFontCache::default();
     let mut images = HashMap::<String, Arc<Pixmap>>::new();
     let mut image_budget = ImageBudget::default();
     scene
@@ -190,7 +275,7 @@ fn render_first_page_png_impl<'font, 'image>(
     images_supported: bool,
 ) -> Result<Vec<u8>, RasterError> {
     scene.validate().map_err(RasterError::InvalidScene)?;
-    let mut fonts = HashMap::<String, (FontData, bool)>::new();
+    let mut fonts = RasterFontCache::default();
     let mut images = HashMap::<String, Arc<Pixmap>>::new();
     let mut image_budget = ImageBudget::default();
     render_page_png(
@@ -209,7 +294,7 @@ fn render_page_png<'font, 'image>(
     resolve_font: &mut impl FnMut(&str) -> Option<RasterFontResource<'font>>,
     resolve_image: &mut impl FnMut(&str) -> Option<&'image [u8]>,
     images_supported: bool,
-    fonts: &mut HashMap<String, (FontData, bool)>,
+    fonts: &mut RasterFontCache,
     images: &mut HashMap<String, Arc<Pixmap>>,
     image_budget: &mut ImageBudget,
 ) -> Result<Vec<u8>, RasterError> {
@@ -246,21 +331,13 @@ fn render_page_png<'font, 'image>(
                 glyphs,
                 ..
             } => {
-                if !fonts.contains_key(font) {
+                if !fonts.instances.contains_key(font) {
                     let resource =
                         resolve_font(font).ok_or_else(|| RasterError::MissingFont(font.clone()))?;
-                    if !resource.variations.is_empty() {
-                        return Err(RasterError::UnsupportedFontVariations(font.clone()));
-                    }
-                    fonts.insert(
-                        font.clone(),
-                        (
-                            FontData::new(Blob::from(resource.bytes.to_vec()), resource.face_index),
-                            resource.synthetic_bold,
-                        ),
-                    );
+                    fonts.insert(font, resource)?;
                 }
-                let synthetic_bold = fonts[font].1;
+                let instance = &fonts.instances[font];
+                let synthetic_bold = instance.synthetic_bold;
                 let grouped_opacity = synthetic_bold && color.a < 1.0;
                 if grouped_opacity {
                     context.push_opacity_layer(color.a as f32);
@@ -287,7 +364,7 @@ fn render_page_png<'font, 'image>(
                 let font_size = raster_value(*font_size, "font_size")?;
                 // Boundary inspection must use the same resolved face as painting,
                 // including across pages; a resolver is not a second font authority.
-                let cached_font = &fonts[font].0;
+                let cached_font = &instance.font;
                 let face =
                     ttf_parser::Face::parse(cached_font.data.as_ref(), cached_font.index).map_err(|_| {
                         RasterError::UnsupportedOperation {
@@ -295,6 +372,14 @@ fn render_page_png<'font, 'image>(
                             kind: "invalid-boundary-font",
                         }
                     })?;
+                let variable_face = if instance.variable_outline {
+                    Some(
+                        skrifa::FontRef::from_index(cached_font.data.as_ref(), cached_font.index)
+                            .map_err(|_| RasterError::InvalidFontVariations(font.clone()))?,
+                    )
+                } else {
+                    None
+                };
                 let scale = f64::from(font_size) / f64::from(face.units_per_em());
                 let mut outlines = HashMap::<u16, BezPath>::new();
                 let mut boundary = Vec::new();
@@ -313,6 +398,54 @@ fn render_page_png<'font, 'image>(
                             index,
                             kind: "non-outline-boundary-glyph",
                         });
+                    }
+                    if let Some(variable_face) = &variable_face {
+                        // Paint and clipping use the same engine, f32 size and
+                        // normalized location. Default-face integer bounds are
+                        // not authoritative for a nondefault variable instance.
+                        let outline = if let Some(path) = outlines.get(&id) {
+                            path.clone()
+                        } else {
+                            let glyph = variable_face
+                                .outline_glyphs()
+                                .get(skrifa::GlyphId::new(glyph.id))
+                                .ok_or(RasterError::UnsupportedOperation {
+                                    index,
+                                    kind: "unknown-boundary-glyph-outline",
+                                })?;
+                            let mut builder = GlyphOutline(BezPath::new());
+                            glyph
+                                .draw(
+                                    DrawSettings::unhinted(
+                                        FontSize::new(font_size),
+                                        LocationRef::new(&instance.location),
+                                    ),
+                                    &mut builder,
+                                )
+                                .map_err(|_| RasterError::UnsupportedOperation {
+                                    index,
+                                    kind: "invalid-variable-glyph-outline",
+                                })?;
+                            outlines.insert(id, builder.0.clone());
+                            builder.0
+                        };
+                        let path = Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+                            * Affine::scale_non_uniform(1., -1.)
+                            * outline;
+                        let outset = if synthetic_bold {
+                            let style = KurboStroke::new(f64::from(font_size / 24.));
+                            style.width * style.miter_limit.max(1.)
+                        } else {
+                            0.
+                        };
+                        if !path.elements().is_empty()
+                            && inside_page(path.bounding_box().inflate(outset, outset), page_rect)
+                        {
+                            boundary.push(None);
+                        } else {
+                            boundary.push(Some(path));
+                        }
+                        continue;
                     }
                     let bbox = face.glyph_bounding_box(gid);
                     let bounds = bbox.map(|b| {
@@ -360,8 +493,9 @@ fn render_page_png<'font, 'image>(
                 let all_inside = boundary.iter().all(Option::is_none);
                 if all_inside {
                     context
-                        .glyph_run(&mut resources, &fonts[font].0)
+                        .glyph_run(&mut resources, &instance.font)
                         .font_size(font_size)
+                        .normalized_coords(&instance.normalized_bits)
                         .hint(false)
                         .fill_glyphs(positioned_glyphs.iter().copied());
                 } else {
@@ -371,8 +505,9 @@ fn render_page_png<'font, 'image>(
                             context.fill_path(&clip_page_geometry(path, page_rect)?);
                         } else {
                             context
-                                .glyph_run(&mut resources, &fonts[font].0)
+                                .glyph_run(&mut resources, &instance.font)
                                 .font_size(font_size)
+                                .normalized_coords(&instance.normalized_bits)
                                 .hint(false)
                                 .fill_glyphs(std::iter::once(*glyph));
                         }
@@ -383,8 +518,9 @@ fn render_page_png<'font, 'image>(
                     context.set_stroke(style.clone());
                     if all_inside {
                         context
-                            .glyph_run(&mut resources, &fonts[font].0)
+                            .glyph_run(&mut resources, &instance.font)
                             .font_size(font_size)
+                            .normalized_coords(&instance.normalized_bits)
                             .hint(false)
                             .stroke_glyphs(positioned_glyphs.iter().copied());
                     } else {
@@ -393,8 +529,9 @@ fn render_page_png<'font, 'image>(
                                 paint_page_stroke(&mut context, path, &style, page_rect)?;
                             } else {
                                 context
-                                    .glyph_run(&mut resources, &fonts[font].0)
+                                    .glyph_run(&mut resources, &instance.font)
                                     .font_size(font_size)
+                                    .normalized_coords(&instance.normalized_bits)
                                     .hint(false)
                                     .stroke_glyphs(std::iter::once(*glyph));
                             }
@@ -1283,6 +1420,24 @@ impl ttf_parser::OutlineBuilder for GlyphOutline {
     }
 }
 
+impl skrifa::outline::OutlinePen for GlyphOutline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        ttf_parser::OutlineBuilder::move_to(self, x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        ttf_parser::OutlineBuilder::line_to(self, x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        ttf_parser::OutlineBuilder::quad_to(self, x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        ttf_parser::OutlineBuilder::curve_to(self, x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        ttf_parser::OutlineBuilder::close(self);
+    }
+}
+
 fn image_limit_error(resource: &str, error: ImageLimitExceeded) -> RasterError {
     RasterError::ImageLimitExceeded {
         resource: resource.into(),
@@ -1763,6 +1918,50 @@ mod quality_tests {
         assert!(
             covered > 10,
             "fixture must exercise fully covered glyph pixels"
+        );
+    }
+}
+
+#[cfg(test)]
+mod font_instance_tests {
+    use super::*;
+
+    #[test]
+    fn immutable_font_bytes_are_shared_without_mixing_instance_locations() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/wpt/tests/css/css-fonts/matching/resources/variabletest_matching.ttf"
+        ));
+        let regular = [RasterFontVariation {
+            tag: u32::from_be_bytes(*b"wdth"),
+            value: 100.,
+        }];
+        let wide = [RasterFontVariation {
+            tag: u32::from_be_bytes(*b"wdth"),
+            value: 125.,
+        }];
+        let mut cache = RasterFontCache::default();
+        for (id, variations) in [("regular", regular.as_slice()), ("wide", wide.as_slice())] {
+            cache
+                .insert(
+                    id,
+                    RasterFontResource {
+                        bytes,
+                        face_index: 0,
+                        variations,
+                        synthetic_bold: false,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(cache.blobs.len(), 1);
+        assert_eq!(
+            cache.instances["regular"].font.data.as_ref().as_ptr(),
+            cache.instances["wide"].font.data.as_ref().as_ptr()
+        );
+        assert_ne!(
+            cache.instances["regular"].normalized_bits,
+            cache.instances["wide"].normalized_bits
         );
     }
 }

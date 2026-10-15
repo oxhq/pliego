@@ -18,7 +18,7 @@ use pliego::capture::{
     CapturedPageStyleSource, CapturedRectAppUnits, SceneCapture,
 };
 use pliego::pdf::{PdfFontResource, PdfFontVariation, render_document_pdf};
-use pliego::raster::{RasterFontResource, render_pages_png_with_images};
+use pliego::raster::{RasterFontResource, RasterFontVariation, render_pages_png_with_images};
 use pliego::{
     Color, DocumentScene, FillRule, Glyph, Operation, OperationMeta, Page, Rect, Size, Utf8Range,
 };
@@ -485,15 +485,27 @@ pub(crate) fn render_profile_null_preview(
     let public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes)
         .map_err(|error| ArtifactError::new(format!("cannot decode preview geometry: {error}")))?;
     check_preview_geometry_budget(public.pages.iter().map(|page| page.size_app_units))?;
-    // Reject unsupported content before rendering any page. Never substitute the default
-    // instance for retained variation coordinates or silently omit an unsupported image.
-    for binding in input.fonts.values() {
-        if !binding.variations.is_empty() {
-            return Err(ArtifactError::new(
-                "canonical scene preview does not support nonempty font variations",
-            ));
-        }
-    }
+    // Keep exact validated user-space coordinates alive for every resolver borrow.
+    // Axis normalization belongs to the font adapter, as in the PDF path; it must
+    // not alter the retained scene, infer axes, or merge distinct instance IDs.
+    let variations: BTreeMap<_, Vec<_>> = input
+        .fonts
+        .iter()
+        .map(|(identity, binding)| {
+            (
+                identity.clone(),
+                binding
+                    .variations
+                    .iter()
+                    .map(|variation| RasterFontVariation {
+                        tag: variation.tag,
+                        value: variation.value,
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    // Reject unsupported images before rendering any page.
     for resource in encoded.resources.values() {
         if resource.media_type != FONT_MEDIA_TYPE
             && !matches!(resource.media_type, "image/png" | "image/jpeg")
@@ -512,7 +524,7 @@ pub(crate) fn render_profile_null_preview(
             Some(RasterFontResource {
                 bytes: &resource.bytes,
                 face_index: binding.face_index,
-                variations: &[],
+                variations: variations.get(identity)?.as_slice(),
                 synthetic_bold: binding.synthetic_bold,
             })
         },
@@ -2081,7 +2093,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_adapter_rejects_variations_and_unsupported_images_before_painting() {
+    fn preview_adapter_rejects_nonfinite_variations_and_unsupported_images_before_painting() {
         let mut varied = renderable_encoded_scene();
         let mut public: PublicDocumentScene = serde_json::from_slice(&varied.bytes).unwrap();
         let PublicOperation::Text { font, .. } = &mut public.pages[0].operations[0] else {
@@ -2089,14 +2101,14 @@ mod tests {
         };
         font.variations.push(PublicFontVariation {
             tag: u32::from_be_bytes(*b"wght"),
-            value_f32_bits: 400.0_f32.to_bits(),
+            value_f32_bits: f32::NAN.to_bits(),
         });
         replace_public_scene(&mut varied, &public);
         assert!(
             render_profile_null_preview(&varied)
                 .unwrap_err()
                 .to_string()
-                .contains("does not support nonempty font variations")
+                .contains("not canonical finite binary32")
         );
 
         let mut gif = renderable_encoded_scene();
@@ -2127,6 +2139,98 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("requires PNG or JPEG images, found image/gif")
+        );
+    }
+
+    #[test]
+    fn preview_adapter_preserves_two_variable_instances_of_one_retained_font() {
+        // WPT's M glyph has an independently authored width-axis response.
+        // Identical retained glyph IDs/positions on both pages must therefore
+        // paint different ink when only their instance coordinates differ.
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/wpt/tests/css/css-fonts/matching/resources/variabletest_matching.ttf"
+        ));
+        let resource = content_address(bytes);
+        let mut encoded = renderable_encoded_scene();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        public.pages[0].operations.truncate(1);
+        let PublicOperation::Text {
+            text,
+            font,
+            font_size_app_units,
+            glyphs,
+            ..
+        } = &mut public.pages[0].operations[0]
+        else {
+            unreachable!()
+        };
+        *text = "M".into();
+        *font_size_app_units = 64 * 60;
+        font.resource = resource.clone();
+        font.variations = vec![PublicFontVariation {
+            tag: u32::from_be_bytes(*b"wdth"),
+            value_f32_bits: 100.0_f32.to_bits(),
+        }];
+        glyphs[0].id = 2;
+        glyphs[0].text_range = PublicTextRange { start: 0, end: 1 };
+        let mut second = public.pages[0].clone();
+        second.number = 2;
+        let PublicOperation::Text { font, .. } = &mut second.operations[0] else {
+            unreachable!()
+        };
+        font.variations[0].value_f32_bits = 125.0_f32.to_bits();
+        public.pages.push(second);
+        encoded.resources.clear();
+        encoded.resources.insert(
+            resource.clone(),
+            EncodedResource {
+                media_type: FONT_MEDIA_TYPE,
+                bytes: bytes.to_vec(),
+            },
+        );
+        replace_public_scene(&mut encoded, &public);
+
+        let retained = encoded.clone();
+        let adapter = decode_pdf_adapter_input(&encoded).unwrap();
+        assert_eq!(
+            adapter.fonts.len(),
+            2,
+            "coordinate tuples need distinct instance IDs"
+        );
+        let mut coordinate_bits = adapter
+            .fonts
+            .values()
+            .map(|binding| {
+                assert_eq!(binding.resource, resource);
+                assert_eq!(binding.variations[0].tag, u32::from_be_bytes(*b"wdth"));
+                binding.variations[0].value.to_bits()
+            })
+            .collect::<Vec<_>>();
+        coordinate_bits.sort_unstable();
+        assert_eq!(
+            coordinate_bits,
+            vec![100.0_f32.to_bits(), 125.0_f32.to_bits()]
+        );
+        let pdf = render_profile_null_pdf(&encoded).unwrap();
+        let pages = render_profile_null_preview(&encoded).unwrap();
+        assert_eq!(pages.len(), 2);
+        let first = image::load_from_memory(&pages[0]).unwrap().to_rgba8();
+        let second = image::load_from_memory(&pages[1]).unwrap().to_rgba8();
+        assert_eq!(first.dimensions(), second.dimensions());
+        assert!(
+            first.as_raw() != second.as_raw(),
+            "retained width axis must affect actual pixels"
+        );
+        assert_eq!(pages, render_profile_null_preview(&encoded).unwrap());
+        assert_eq!(
+            encoded, retained,
+            "preview must not rewrite scene or resource authority"
+        );
+        assert_eq!(
+            pdf,
+            render_profile_null_pdf(&encoded).unwrap(),
+            "preview must not change PDF authority"
         );
     }
 

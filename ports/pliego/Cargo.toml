@@ -51,6 +51,7 @@ krilla = { version = "0.8.2", default-features = false, features = ["raster-imag
 layout = { workspace = true, optional = true }
 net = { workspace = true }
 same-file = { workspace = true }
+skrifa = "=0.42.1"
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

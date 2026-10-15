@@ -212,7 +212,7 @@ allow the font origin. API 2 has no network opt-in.
 | Google Fonts stylesheet links | Deprecated API 1 compatibility | Both stylesheet and font roots must be allowlisted; API 2 callers must prefetch and materialize the stylesheet and font bytes. |
 | Denied URLs | Supported failure | The render records `RESOURCE_DENIED` and publishes no final PDF. |
 | Redirects | Rejected | Redirects produce a typed resource failure. |
-| Variable-font axes | Partial | Use an authorized static instance when an axis combination is not covered. |
+| Variable-font axes | Bounded development replay | Native preview retains exact axis coordinates and instance identity, using the same pinned Skrifa normalization as PDF, with clamping and unknown-axis no-op behavior. Nondefault outlines drive clipping without reshaping or font fallback. A restricted TrueType `gvar`/`avar` version 1 [13-case/52-glyph rectangle check](variable-font-replay.md) passed for a recorded development binding; general variable-font guarantees are excluded. |
 | JavaScript readiness | Supported within profile | Static documents are zero-config: Pliego infers readiness after page load and waits for `document.fonts.ready`. Pages that continue asynchronous work after load call `window.pliego.defer()` before that work, then `ready()` or `fail()`. |
 | Selectable text | Supported | Embedded or subset fonts retain Unicode mappings inside the verified fixture boundary. |
 | PDF link annotations | Not advertised in v0.3.3 API 2 | A link operation without exact fixed-point authority fails closed with `SCENE_ENCODING_FAILED`; no PDF is delivered. |

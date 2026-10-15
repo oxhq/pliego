@@ -1,0 +1,771 @@
+{
+  "schema": "pliego.independent-variable-font-rectangle-oracle",
+  "version": 2,
+  "font": {
+    "file": "variabletest_matching.ttf",
+    "sha256": "sha256:79252fe83b1d5092be1599fbd04ae75c78252114b89a858adbbf7768a0c82184",
+    "bytes": 4648
+  },
+  "page_size": [
+    900,
+    1820
+  ],
+  "font_size": 100,
+  "axes": [
+    {
+      "tag": "wdth",
+      "minimum": 50.0,
+      "default": 100.0,
+      "maximum": 200.0
+    },
+    {
+      "tag": "slnt",
+      "minimum": -90.0,
+      "default": 0.0,
+      "maximum": 90.0
+    },
+    {
+      "tag": "ital",
+      "minimum": 0.0,
+      "default": 0.0,
+      "maximum": 1.0
+    },
+    {
+      "tag": "wght",
+      "minimum": 100.0,
+      "default": 400.0,
+      "maximum": 900.0
+    }
+  ],
+  "avar_version": [
+    1,
+    0
+  ],
+  "avar": [
+    {
+      "tag": "wdth",
+      "map": [
+        [
+          -1.0,
+          -1.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.125,
+          0.25
+        ],
+        [
+          0.25,
+          0.5
+        ],
+        [
+          0.5,
+          0.75
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "tag": "slnt",
+      "map": [
+        [
+          -1.0,
+          -1.0
+        ],
+        [
+          -0.5,
+          -0.5
+        ],
+        [
+          -0.22222900390625,
+          -0.25
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.22222900390625,
+          0.25
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "tag": "ital",
+      "map": []
+    },
+    {
+      "tag": "wght",
+      "map": []
+    }
+  ],
+  "units_per_em": 1000,
+  "hhea_ascent": 1000,
+  "hhea_descent": -200,
+  "cmap_facts": {
+    "M": 2,
+    "N": 3,
+    "O": 4,
+    "P": 5
+  },
+  "expected_case_count": 13,
+  "expected_glyph_operation_count": 52,
+  "captured_font": {
+    "file": "captured-sanitized.ttf",
+    "bytes": 4536,
+    "sha256": "sha256:3cc07eeb08c3e53ce5300cfc3a3a0e35cc132d7e106329097ad7bef23485037c"
+  },
+  "parser_scope": "ONLY4pinnedaxisaligned4oncurvepointrectangleglyphs. Embeddedunitaxisgvarpeaks,zeroYdeltas,omittedXpointsrequireexplicitsameXcoordinate. Noarbitrarygvar/IUP/CFF/fontsupport.",
+  "predeclared_checks": {
+    "coverage": "EverypageRGBchannel<=1byte from exact analyticrectfractionalarea,blackoverwhite,physicalclip. Noedgeexemptions;roundtonearestbyte,AAcoverageperoperation.",
+    "canonical": "52fixedglyphids/positions;actualeffectivecoordinatesmustmatchauthoredrequests;sourceinputhashandsanitizedcapturehashdistinctexplicitpins.",
+    "controls": "All11nondefaultcases:passingactualbaseline+wrongdefaultrectmutantchangedpixels>0ANDmaxdifference>1. Unknownaxisno-op/defaultexplicit."
+  },
+  "oracle_limits": "IndependentparsedunhintedrectgeometryONLYpinnedsyntheticfont. Hintedv1masks/failurespreserved;nohinted3percentpassclaim.NoADR0020expansion.",
+  "cases": [
+    {
+      "name": "default",
+      "requested_axes": {},
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {},
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "normal"
+      },
+      "top": 0,
+      "baseline": 100,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 100
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 100
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 100
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 100
+        }
+      ]
+    },
+    {
+      "name": "width-125-avar",
+      "requested_axes": {
+        "wdth": 125
+      },
+      "effective_axes": {
+        "wdth": 125,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "wdth": 1123680256
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wdth\" 125"
+      },
+      "top": 140,
+      "baseline": 240,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 240
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 240
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 240
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 240
+        }
+      ]
+    },
+    {
+      "name": "width-200",
+      "requested_axes": {
+        "wdth": 200
+      },
+      "effective_axes": {
+        "wdth": 200.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "wdth": 1128792064
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wdth\" 200"
+      },
+      "top": 280,
+      "baseline": 380,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 380
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 380
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 380
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 380
+        }
+      ]
+    },
+    {
+      "name": "width-300-clamp",
+      "requested_axes": {
+        "wdth": 300
+      },
+      "effective_axes": {
+        "wdth": 200.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "wdth": 1133903872
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wdth\" 300"
+      },
+      "top": 420,
+      "baseline": 520,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 520
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 520
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 520
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 520
+        }
+      ]
+    },
+    {
+      "name": "multi-axis",
+      "requested_axes": {
+        "wdth": 150,
+        "slnt": 45,
+        "ital": 1,
+        "wght": 900
+      },
+      "effective_axes": {
+        "wdth": 150,
+        "slnt": 45,
+        "ital": 1.0,
+        "wght": 900.0
+      },
+      "requested_float32_bits": {
+        "wdth": 1125515264,
+        "slnt": 1110704128,
+        "ital": 1065353216,
+        "wght": 1147207680
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wdth\" 150,\"slnt\" 45,\"ital\" 1,\"wght\" 900"
+      },
+      "top": 560,
+      "baseline": 660,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 660
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 660
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 660
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 660
+        }
+      ]
+    },
+    {
+      "name": "slant-45",
+      "requested_axes": {
+        "slnt": 45
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 45,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "slnt": 1110704128
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"slnt\" 45"
+      },
+      "top": 700,
+      "baseline": 800,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 800
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 800
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 800
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 800
+        }
+      ]
+    },
+    {
+      "name": "italic-1",
+      "requested_axes": {
+        "ital": 1
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 1.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "ital": 1065353216
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"ital\" 1"
+      },
+      "top": 840,
+      "baseline": 940,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 940
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 940
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 940
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 940
+        }
+      ]
+    },
+    {
+      "name": "weight-100",
+      "requested_axes": {
+        "wght": 100
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 100.0
+      },
+      "requested_float32_bits": {
+        "wght": 1120403456
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wght\" 100"
+      },
+      "top": 980,
+      "baseline": 1080,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1080
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1080
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1080
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1080
+        }
+      ]
+    },
+    {
+      "name": "weight-900",
+      "requested_axes": {
+        "wght": 900
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 900.0
+      },
+      "requested_float32_bits": {
+        "wght": 1147207680
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wght\" 900"
+      },
+      "top": 1120,
+      "baseline": 1220,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1220
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1220
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1220
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1220
+        }
+      ]
+    },
+    {
+      "name": "unknown-axis",
+      "requested_axes": {
+        "ZZZZ": 1
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "ZZZZ": 1065353216
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"ZZZZ\" 1"
+      },
+      "top": 1260,
+      "baseline": 1360,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1360
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1360
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1360
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1360
+        }
+      ]
+    },
+    {
+      "name": "width-25-clamp",
+      "requested_axes": {
+        "wdth": 25
+      },
+      "effective_axes": {
+        "wdth": 50.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 400.0
+      },
+      "requested_float32_bits": {
+        "wdth": 1103626240
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "\"wdth\" 25"
+      },
+      "top": 1400,
+      "baseline": 1500,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1500
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1500
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1500
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1500
+        }
+      ]
+    },
+    {
+      "name": "css-weight-100",
+      "requested_axes": {
+        "wght": 100
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 100.0
+      },
+      "requested_float32_bits": {
+        "wght": 1120403456
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "normal",
+        "font-weight": "100"
+      },
+      "top": 1540,
+      "baseline": 1640,
+      "high_level_font_weight": 100,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1640
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1640
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1640
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1640
+        }
+      ]
+    },
+    {
+      "name": "css-weight-900",
+      "requested_axes": {
+        "wght": 900
+      },
+      "effective_axes": {
+        "wdth": 100.0,
+        "slnt": 0.0,
+        "ital": 0.0,
+        "wght": 900.0
+      },
+      "requested_float32_bits": {
+        "wght": 1147207680
+      },
+      "styles": {
+        "font-size": "100px",
+        "line-height": "120px",
+        "font-variation-settings": "normal",
+        "font-weight": "900"
+      },
+      "top": 1680,
+      "baseline": 1780,
+      "high_level_font_weight": 900,
+      "glyphs": [
+        {
+          "text": "M",
+          "gid": 2,
+          "x": 20,
+          "baseline": 1780
+        },
+        {
+          "text": "N",
+          "gid": 3,
+          "x": 240,
+          "baseline": 1780
+        },
+        {
+          "text": "O",
+          "gid": 4,
+          "x": 460,
+          "baseline": 1780
+        },
+        {
+          "text": "P",
+          "gid": 5,
+          "x": 680,
+          "baseline": 1780
+        }
+      ]
+    }
+  ]
+}

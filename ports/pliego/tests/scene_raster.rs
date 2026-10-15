@@ -714,7 +714,7 @@ fn rejects_operations_and_font_instances_without_a_truthful_mapping() {
 
     let variations = [RasterFontVariation {
         tag: u32::from_be_bytes(*b"wght"),
-        value: 700.0,
+        value: f32::NAN,
     }];
     assert_eq!(
         render_first_page_png(&text_scene(), |font| {
@@ -725,7 +725,7 @@ fn rejects_operations_and_font_instances_without_a_truthful_mapping() {
                 synthetic_bold: false,
             })
         }),
-        Err(RasterError::UnsupportedFontVariations(FONT_ID.into()))
+        Err(RasterError::InvalidFontVariations(FONT_ID.into()))
     );
 }
 

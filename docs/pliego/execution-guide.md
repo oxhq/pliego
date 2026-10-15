@@ -40,8 +40,8 @@ fidelity is a separate required capability, governed by the approved bounded
 [Cairo96 reference contract](adr/0020-cairo96-reference-profile.md). Each candidate
 must pass its exact-source acceptance gates before claiming that scope.
 
-Optional later work includes selectable preview overlays, broader image and variable
-font support, zoom/DPI profiles, richer graphics state, semantic editing, live
+Optional later work includes selectable preview overlays, broader image and variable-font
+qualification, zoom/DPI profiles, richer graphics state, semantic editing, live
 network, hostile-input isolation, pooling and GPU preview. PDF/UA needs a separate
 semantic profile and validator/reader evidence; profile-null has no semantic layer.
 These extensions must not silently enlarge the initial product denominator.
@@ -63,7 +63,7 @@ view changes the product architecture and needs an explicit decision.
 
 | Concern | Rule and evidence needed |
 | --- | --- |
-| Fonts and text | Preserve font bytes, face/variation/synthetic-bold identity, glyph IDs, positions and source cluster ranges. Test ligatures, combining marks, bidi and fallback ownership. No host fallback or output reshaping. Initial native preview rejects nonempty variations and unsupported glyph representations. |
+| Fonts and text | Preserve font bytes, face/variation/synthetic-bold identity, glyph IDs, positions and source cluster ranges. Test ligatures, combining marks, bidi and fallback ownership. No host fallback or output reshaping. Native replay preserves retained axes through the PDF adapter's pinned Skrifa normalization, including clamping and unknown-axis no-op behavior; nondefault outlines use the same location for clipping. Unsupported glyph representations reject. A restricted 13-case/52-glyph [independent rectangle check](variable-font-replay.md) passed for a recorded development binding; this does not establish general font qualification. |
 | Geometry | Canonical integers use 60 app units/CSS pixel; preview is nominal 96 DPI with a ceil-sized raster surface and exact physical page clipping, PDF uses 72/96 point conversion. Test fractional edges and actual outline/paint geometry independently of a reader's pixel snapping. |
 | Paint | Preserve RGBA, paint order, solid paths and supported alpha. Clipping, transforms, blend modes and unsupported graphics state must be represented and tested or rejected, never approximated silently. |
 | Images | Exact resource bytes/bounds and bounded decode. Preview converts admitted PNG/JPEG color samples to declared sRGB and rejects invalid profiles without fallback. JPEG EXIF orientation is applied by both adapters inside unchanged canonical bounds, preserving encoded resource bytes. PDF-only format support does not establish preview support. Separate [PNG96 fixture checks](png96-image-checks.md) and [JPEG orientation/color checks](jpeg-image-checks.md) constrain tested cases without enlarging ADR 0020. |

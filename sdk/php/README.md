@@ -102,8 +102,13 @@ Replay reads the frozen scene/resources and verifies the original PDF; it does
 not render HTML again. Review rechecks the receipt, engine/source identities,
 page inventory and bytes. Changed or pruned artifacts invalidate it. Approval is
 an identity acknowledgement; the application owns access control and persistence.
-Native preview rejects variable-font coordinates and unsupported image encodings and
-has explicit page, pixel and byte admission limits. It is a raster view without
+Native preview replays retained variable-font coordinates using PDF's pinned Skrifa
+normalization, with clamping and unknown-axis no-op behavior. It preserves instance
+identity and glyph positions without reshaping or font fallback; nondefault outlines
+use the same location for clipping. A restricted TrueType `gvar`/`avar` version 1
+[13-case/52-glyph rectangle check](../../docs/pliego/variable-font-replay.md) passed
+for a recorded development binding; general font qualification is not implied. Unsupported
+image encodings reject, and page, pixel and byte admission limits apply. It is a raster view without
 text selection or an accessibility profile. See
 [ADR 0019](../../docs/pliego/adr/0019-native-preview-review.md) for the runtime
 boundary; admitting a PNG resource there does not admit it to Cairo96 acceptance.
