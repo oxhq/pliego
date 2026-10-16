@@ -14,24 +14,32 @@ final readonly class PreviewResolutionResult
 
     public function assertCurrent(): void
     {
+        $this->verifiedCurrentPageBytes();
+    }
+
+    public function pageBytes(): string
+    {
+        return $this->verifiedCurrentPageBytes();
+    }
+
+    private function verifiedCurrentPageBytes(): string
+    {
         $this->base->assertCurrent();
         $bytes = PreviewEngine::readReceipt($this->jobPath.'/resolution.json', $this->receiptIdentity);
         $retained = CanonicalJson::decodeFrame($bytes, 'retained resolution receipt');
         if (! PreviewEngine::same($retained, $this->receipt)) {
             throw new RuntimeException('in-memory resolution differs from retained receipt');
         }
-        self::assertReceipt($this->base, $this->jobPath, $retained);
-    }
-
-    public function pageBytes(): string
-    {
-        $this->assertCurrent();
-
-        return PreviewEngine::verifiedBytes($this->jobPath.'/'.$this->receipt['output']['path'], $this->receipt['output']);
+        return self::verifiedReceiptPageBytes($this->base, $this->jobPath, $retained);
     }
 
     /** @internal Validate every member before retaining or serving native output. */
     public static function assertReceipt(PreviewResult $base, string $job, array $receipt): void
+    {
+        self::verifiedReceiptPageBytes($base, $job, $receipt);
+    }
+
+    private static function verifiedReceiptPageBytes(PreviewResult $base, string $job, array $receipt): string
     {
         self::keys($receipt, ['schema', 'version', 'engine', 'source', 'renderer', 'page', 'scale', 'dpi', 'width', 'height', 'output']);
         foreach (['schema' => 'pliego.preview-resolution-result', 'version' => 1, 'engine' => $base->document->metadata['engine'] ?? null, 'source' => $base->receipt['source'], 'renderer' => 'vello-cpu'] as $key => $value) {
@@ -72,6 +80,9 @@ final readonly class PreviewResolutionResult
         if ($actual !== [basename($output['path'])]) {
             throw new RuntimeException('resolution output contains uninventoried entries');
         }
+
+        // Serve the exact snapshot whose identity and dimensions were checked.
+        return $png;
     }
 
     private static function keys(array $value, array $keys): void
