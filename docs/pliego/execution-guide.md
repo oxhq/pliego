@@ -110,12 +110,15 @@ Laravel's factory and pending document expose `previewResult($result)` for an
 explicit retained generation. Preview runtime/work-directory resolution is lazy
 and independent of mutable builder options. `PreviewViewer::html()` supplies a
 self-contained verified-page viewer with navigation, zoom and canonical links.
-Zoom from 50% to 200% scales the retained 96-DPI bitmap without higher-resolution
-replay or additional image detail. It executes no authored document markup or scripts and performs no approval.
+Without a resolution endpoint, 50-100% zoom scales the retained 96-DPI bitmap.
+A configured native resolution endpoint enables 50-400% display zoom with
+hash-bound higher-resolution page replay, subject to native admission limits.
+It executes no authored document markup or scripts and performs no approval.
 Applications own authenticated routes, explicit review actions and persisted records.
 
-`PendingDocument::storeResult()` and `downloadResult()` reuse the selected result
-without consulting mutable builder options. They verify a spillable PDF snapshot
+The Laravel factory, facade and pending document expose `storeResult()`,
+`storeVerifiedResult()` and `downloadResult()` for a selected retained result,
+without consulting mutable builder options or rendering another view. They verify a spillable PDF snapshot
 before delivery and send that exact snapshot. A check followed by path reopening
 is not sufficient. Existing `download()` retains its one-shot behavior; it does not
 implicitly deliver a previously reviewed result. Authentication, persisted review
