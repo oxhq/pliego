@@ -349,6 +349,7 @@ pub(crate) fn encode_profile_null_scene<'a>(
     let font_resources = decoded_font_resources(capture)?;
     let captured_images = captured_image_resources(capture)?;
     let mut resources = BTreeMap::new();
+    let mut encoded_font_instances = BTreeMap::new();
     let mut pages = Vec::with_capacity(capture.scene.pages.len());
 
     for (page_index, ((scene_page, page_authority), operation_authority)) in capture
@@ -390,6 +391,7 @@ pub(crate) fn encode_profile_null_scene<'a>(
                     &captured_images,
                     &mut resolve_image,
                     &mut resources,
+                    &mut encoded_font_instances,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1276,6 +1278,7 @@ fn encode_operation<'a>(
     captured_images: &BTreeMap<&str, &[u8]>,
     resolve_image: &mut impl FnMut(&str) -> Option<&'a [u8]>,
     resources: &mut BTreeMap<String, EncodedResource>,
+    encoded_font_instances: &mut BTreeMap<String, PublicFontInstance>,
 ) -> Result<PublicOperation, ArtifactError> {
     let location = format!("page {} operation {}", page_index + 1, operation_index);
     let authority = authority.ok_or_else(|| {
@@ -1311,7 +1314,13 @@ fn encode_operation<'a>(
                     "{location} references unknown font instance {font}"
                 ))
             })?;
-            let public_font = encode_font(instance, font_resources, resources, &location)?;
+            let public_font = if let Some(encoded) = encoded_font_instances.get(font.as_str()) {
+                encoded.clone()
+            } else {
+                let encoded = encode_font(instance, font_resources, resources, &location)?;
+                encoded_font_instances.insert(instance.id.clone(), encoded.clone());
+                encoded
+            };
             let glyphs = glyphs
                 .iter()
                 .zip(exact_glyphs)
@@ -2453,6 +2462,182 @@ mod tests {
         assert_eq!(encoded.resources[FONT_RESOURCE].bytes, FONT_BYTES);
         assert_eq!(encoded.resources[IMAGE_RESOURCE].media_type, "image/png");
         assert_eq!(encoded.resources[IMAGE_RESOURCE].bytes, IMAGE_BYTES);
+    }
+
+    #[test]
+    fn repeated_font_instances_preserve_canonical_bytes_across_pages() {
+        let request: Value = serde_json::from_slice(REQUEST).unwrap();
+        let mut capture = fixture_capture();
+        let text = capture.scene.pages[0].operations[0].clone();
+        let authority = capture.fixed_point_authority.page_operations[0][0].clone();
+        capture.scene.pages[0].operations.push(text);
+        capture.fixed_point_authority.page_operations[0].push(authority);
+        capture.scene.pages.push(capture.scene.pages[0].clone());
+        let mut page_authority = capture.fixed_point_authority.pages[0].clone();
+        page_authority.index = 1;
+        capture.fixed_point_authority.pages.push(page_authority);
+        capture
+            .fixed_point_authority
+            .page_operations
+            .push(capture.fixed_point_authority.page_operations[0].clone());
+
+        let mut expected: PublicDocumentScene = serde_json::from_slice(EXPECTED_SCENE).unwrap();
+        let text = expected.pages[0].operations[0].clone();
+        expected.pages[0].operations.push(text);
+        let mut second_page = expected.pages[0].clone();
+        second_page.number = 2;
+        expected.pages.push(second_page);
+        let mut expected_bytes = serde_json::to_vec(&expected).unwrap();
+        expected_bytes.push(b'\n');
+
+        let encoded = encode_profile_null_scene(&request, &capture, |_| None).unwrap();
+        assert_eq!(encoded.bytes, expected_bytes);
+        assert_eq!(encoded.sha256, content_address(&expected_bytes));
+        assert_eq!(encoded.resources.len(), 2);
+        assert_eq!(encoded.resources[FONT_RESOURCE].bytes, FONT_BYTES);
+        assert_eq!(encoded.resources[IMAGE_RESOURCE].bytes, IMAGE_BYTES);
+    }
+
+    #[test]
+    fn shared_font_bytes_keep_distinct_instances_and_call_local_state() {
+        let request: Value = serde_json::from_slice(REQUEST).unwrap();
+        let mut capture = fixture_capture();
+        let mut second = capture.font_instances[0].clone();
+        second.id = "second-instance".into();
+        second.face_index = 1;
+        second.synthetic_bold = false;
+        second.variations = vec![CapturedFontVariation {
+            tag: 3,
+            value: 0.25,
+        }];
+        capture.font_instances.push(second);
+        let text = capture.scene.pages[0].operations[0].clone();
+        let authority = capture.fixed_point_authority.page_operations[0][0].clone();
+        capture.scene.pages[0].operations.push(text.clone());
+        capture.fixed_point_authority.page_operations[0].push(authority.clone());
+        let mut second_text = text;
+        let Operation::Text { font, .. } = &mut second_text else {
+            unreachable!()
+        };
+        *font = "second-instance".into();
+        capture.scene.pages[0].operations.push(second_text);
+        capture.fixed_point_authority.page_operations[0].push(authority);
+
+        let encoded = encode_profile_null_scene(&request, &capture, |_| None).unwrap();
+        let public: Value = serde_json::from_slice(&encoded.bytes).unwrap();
+        let operations = public["pages"][0]["operations"].as_array().unwrap();
+        assert_eq!(operations[0]["font"], operations[4]["font"]);
+        assert_eq!(operations[5]["font"]["resource"], FONT_RESOURCE);
+        assert_eq!(operations[5]["font"]["face_index"], 1);
+        assert_eq!(operations[5]["font"]["synthetic_bold"], false);
+        assert_eq!(
+            operations[5]["font"]["variations"],
+            serde_json::json!([
+                {"tag": 3, "value_f32_bits": 0.25_f32.to_bits()}
+            ])
+        );
+        assert_eq!(encoded.resources.len(), 2);
+
+        capture.font_instances[0].face_index = 7;
+        let encoded_again = encode_profile_null_scene(&request, &capture, |_| None).unwrap();
+        let public_again: Value = serde_json::from_slice(&encoded_again.bytes).unwrap();
+        assert_eq!(
+            public_again["pages"][0]["operations"][0]["font"]["face_index"],
+            7
+        );
+        assert_eq!(
+            public_again["pages"][0]["operations"][4]["font"]["face_index"],
+            7
+        );
+    }
+
+    #[test]
+    fn later_font_instances_are_validated_lazily_after_cache_hits() {
+        let request: Value = serde_json::from_slice(REQUEST).unwrap();
+        for variations in [
+            vec![CapturedFontVariation {
+                tag: 1,
+                value: f32::NAN,
+            }],
+            vec![CapturedFontVariation {
+                tag: 1,
+                value: -0.0,
+            }],
+            vec![
+                CapturedFontVariation { tag: 1, value: 0.0 },
+                CapturedFontVariation { tag: 1, value: 1.0 },
+            ],
+            vec![
+                CapturedFontVariation { tag: 2, value: 0.0 },
+                CapturedFontVariation { tag: 1, value: 1.0 },
+            ],
+        ] {
+            let mut capture = fixture_capture();
+            let mut second = capture.font_instances[0].clone();
+            second.id = "later-invalid-instance".into();
+            second.variations = variations;
+            capture.font_instances.push(second);
+            // An unreferenced invalid instance must remain unencoded.
+            assert_eq!(
+                encode_profile_null_scene(&request, &capture, |_| None)
+                    .unwrap()
+                    .bytes,
+                EXPECTED_SCENE
+            );
+            let mut text = capture.scene.pages[0].operations[0].clone();
+            let authority = capture.fixed_point_authority.page_operations[0][0].clone();
+            capture.scene.pages[0].operations.push(text.clone());
+            capture.fixed_point_authority.page_operations[0].push(authority.clone());
+            let Operation::Text { font, .. } = &mut text else {
+                unreachable!()
+            };
+            *font = "later-invalid-instance".into();
+            capture.scene.pages[0].operations.push(text);
+            capture.fixed_point_authority.page_operations[0].push(authority);
+            let error = encode_profile_null_scene(&request, &capture, |_| None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("page 1 operation 5 font variation"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_font_instances_still_reject_image_media_conflicts_in_both_orders() {
+        let request: Value = serde_json::from_slice(REQUEST).unwrap();
+        for image_first in [false, true] {
+            let mut capture = fixture_capture();
+            capture.font_resources = vec![CapturedFontResource {
+                resource: IMAGE_RESOURCE.into(),
+                bytes_base64: BASE64_STANDARD.encode(IMAGE_BYTES),
+            }];
+            capture.font_instances[0].resource = IMAGE_RESOURCE.into();
+            let text = capture.scene.pages[0].operations[0].clone();
+            let image = capture.scene.pages[0].operations[2].clone();
+            let text_authority = capture.fixed_point_authority.page_operations[0][0].clone();
+            let image_authority = capture.fixed_point_authority.page_operations[0][2].clone();
+            let (operations, authorities) = if image_first {
+                (
+                    vec![image, text.clone(), text],
+                    vec![image_authority, text_authority.clone(), text_authority],
+                )
+            } else {
+                (
+                    vec![text.clone(), text, image],
+                    vec![text_authority.clone(), text_authority, image_authority],
+                )
+            };
+            capture.scene.pages[0].operations = operations;
+            capture.fixed_point_authority.page_operations[0] = authorities;
+            let error = encode_profile_null_scene(&request, &capture, |_| None).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("conflicting bytes or media type")
+            );
+        }
     }
 
     #[test]
