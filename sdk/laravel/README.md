@@ -117,7 +117,7 @@ To download the same rendered result, use `downloadResult()`:
 $document = Document::view('invoice', ['rows' => $rows]);
 $result = $document->render();
 // Review this generation before handing its PDF to the user.
-return $document->downloadResult($result, 'invoice.pdf');
+return Document::downloadResult($result, 'invoice.pdf');
 ```
 
 `downloadResult()` creates and verifies a PDF snapshot before returning a Symfony
@@ -130,6 +130,10 @@ or control characters; Unicode names receive an encoded attachment header.
 Each call creates a separate snapshot. The existing `download()` method keeps its
 `BinaryFileResponse` behavior and performs its own render. These methods do not
 themselves provide a preview or prove preview/PDF fidelity.
+
+The factory and facade accept `downloadResult()` directly, so a retained-generation
+download route needs no Blade view or pending builder. The pending builder's
+`downloadResult()` remains available and uses the same verified sender.
 
 The development native preview workflow requires a separately qualified matching
 binary. Laravel resolves its `PreviewEngine` lazily from that same managed runtime:
@@ -164,6 +168,34 @@ serve private, no-store JSON. See the [PHP example](../php/README.md) and
 The bounded cache fails immediately when busy. Pixel and allocation admission can
 reject a large page at higher scales; source resources, review and original PDF
 remain bound to their existing generation.
+
+After the application's explicit review action, a viewer can expose an original
+PDF download through its optional fourth argument:
+
+```php
+$html = Pliego\Php\PreviewViewer::html(
+    $preview,
+    'Invoice preview',
+    downloadEndpoint: '/document-generations/42/original.pdf',
+);
+```
+
+Here `42` identifies one immutable retained generation, not an invoice whose latest
+render can change. Supply the link only when the app's approval policy permits it.
+The link is visible without JavaScript; it does not grant access or record approval.
+In the download route, independently authenticate and authorize the request, select
+that same record and load its application-owned review acknowledgement. Then:
+
+```php
+// $reviewed is the acknowledgement selected under the application's access checks.
+$response = Document::downloadResult($reviewed->result(), 'invoice.pdf');
+$response->headers->set('Cache-Control', 'private, no-store');
+return $response;
+```
+
+Viewing and downloading are GET operations; neither should call `approve()` or
+persist a new approval. The viewer does not verify the route's PDF response, so the
+route must use the retained result rather than call `download()`, which renders.
 
 `previewResult()` always replays the supplied retained result, ignoring mutable
 builder settings and performing no new render. Serve `pageBytes(1)` as `image/png` under
@@ -291,6 +323,17 @@ API 2 profile-null denies live network and host-font discovery. Prefetch every
 stylesheet, font, image, or script and pass it with `asset()`. The legacy
 `allowHttpRoot()` method is deprecated and throws an actionable exception; it
 never silently ignores the requested origin.
+
+## Package tests
+
+`composer test` includes snapshot-backed downloads and verified storage readback;
+`composer test:delivery` runs those checks separately. These tests use fake native
+processes and do not establish native rendering or pixel fidelity.
+
+`composer test:preview` checks the service-provider and facade wiring for retained
+previews and page resolution. Run it in a consumer with the full Laravel framework
+installed. It is separate from the component-only package tests; the Composer
+distribution workflow runs it against both supported framework majors.
 
 ## Failures and retained evidence
 

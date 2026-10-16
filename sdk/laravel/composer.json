@@ -30,7 +30,15 @@
         "test:defaults": "@php tests/render_defaults_test.php",
         "test:storage": "@php tests/storage_test.php",
         "test:framework": "@php tests/framework_compatibility_test.php",
-        "test": ["@test:runtime", "@test:quickstart", "@test:timings", "@test:storage", "@test:defaults"]
+        "test:delivery": [
+            "@php tests/download_result_test.php",
+            "@php tests/storage_verified_test.php"
+        ],
+        "test:preview": [
+            "@php tests/preview_integration_test.php",
+            "@php tests/preview_resolution_integration_test.php"
+        ],
+        "test": ["@test:runtime", "@test:quickstart", "@test:timings", "@test:storage", "@test:defaults", "@test:delivery"]
     },
     "extra": {
         "laravel": {

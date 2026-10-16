@@ -92,6 +92,27 @@ the application owns review actions, persistence, expiry and retention. The embe
 nonce-based Content Security Policy permits only its controls, styles and data images.
 An application HTTP CSP can impose additional restrictions.
 
+The optional fourth `downloadEndpoint` argument adds a plain "Download original
+PDF" link that also works without JavaScript:
+
+```php
+$html = Pliego\Php\PreviewViewer::html(
+    $preview,
+    'Invoice preview',
+    downloadEndpoint: '/document-generations/42/original.pdf',
+);
+```
+
+Use a root-relative path without a query or fragment for an immutable retained
+generation. Supply it only when the application's approval policy permits
+download. The route must independently authenticate and authorize the request,
+revalidate the selected review, and deliver a verified snapshot of that same PDF.
+The link does not validate the HTTP response or approve a generation. Viewing and
+download GET requests must not record approval. Do not route it to a fresh render
+or a mutable "latest document" record; hashes alone do not grant access. Laravel's
+`Document::downloadResult($reviewed->result(), 'invoice.pdf')` supplies the existing
+snapshot-backed response. Serve both routes with private, no-store cache headers.
+
 The viewer accepts up to 100 pages and 64 MiB of encoded PNGs, matching native page
 admission. Base64 adds about one third to the image body size; source verification,
 HTML construction and browser decoding need additional memory. It supplies raster
@@ -200,6 +221,19 @@ diagnostic inventory. Exit 64 throws `InvocationException`. The advertised exit 
 partial stdout for evidence. Other process, framing, timeout, identity, tampering, and closure
 failures also throw `TransportException`; an unavailable exact tuple throws
 `UnsupportedContractException`. All invoked failures retain `jobPath` evidence.
+
+## Package tests
+
+After installing the development dependencies, `composer test` includes the
+preview identity and transport rejection, page-resolution and viewer-output tests.
+These use fake native processes and fixture bytes; they do not establish native
+pixel fidelity.
+`composer test:preview` runs that group separately.
+
+With Node.js 24 available, run `composer test:preview-client` for client-side
+response integrity, cancellation and cache limits. Set `PHP_BINARY` to the intended
+PHP executable if `php` on PATH selects another installation. Node.js is a test
+dependency, not a dependency of the native renderer or PHP integration.
 
 ## API 1 compatibility
 

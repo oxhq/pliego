@@ -10,6 +10,8 @@ use RuntimeException;
 /**
  * Self-contained native-page view, not approval, PDF accessibility or a renderer.
  * An optional same-origin endpoint supplies hash-bound higher-DPI native pages.
+ * An optional download link hands off to an application route, which owns
+ * approval and access checks before delivering the retained original PDF.
  *
  * The 64 MiB encoded-PNG limit matches native output admission. Base64/HTML and
  * source validation need additional memory (base64 alone adds about one third);
@@ -22,10 +24,13 @@ final class PreviewViewer
 {
     public const MAX_INLINE_PNG_BYTES = 64 * 1024 * 1024;
 
-    public static function html(PreviewResult $preview, string $title = 'Document preview', ?string $resolutionEndpoint = null): string
+    public static function html(PreviewResult $preview, string $title = 'Document preview', ?string $resolutionEndpoint = null, ?string $downloadEndpoint = null): string
     {
         if ($resolutionEndpoint !== null && ! self::safeEndpoint($resolutionEndpoint)) {
             throw new RuntimeException('viewer resolution endpoint must be a root-relative path without query or fragment');
+        }
+        if ($downloadEndpoint !== null && ! self::safeEndpoint($downloadEndpoint)) {
+            throw new RuntimeException('viewer download endpoint must be a root-relative path without query or fragment');
         }
         $pages = $preview->receipt['pages'] ?? null;
         if (! is_array($pages) || ! array_is_list($pages) || count($pages) < 1 || count($pages) > 100) {
@@ -368,8 +373,9 @@ JS;
             $zoomOptions .= '<option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="2.5">250%</option><option value="3">300%</option><option value="3.5">350%</option><option value="4">400%</option>';
         }
         $resolutionStatus = $native ? 'Base native preview: 96 DPI. Native detail loads on demand up to 400%.' : 'Bitmap zoom uses the embedded 96 DPI preview, up to 100%.';
+        $downloadLink = $downloadEndpoint === null ? '' : '<p><a href="'.$escape($downloadEndpoint).'">Download original PDF</a></p>';
 
-        $html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'.$escape($policy).'"><meta name="referrer" content="no-referrer"><title>'.$safeTitle.'</title><style nonce="'.$nonce.'">'.$style."\n".$geometryCss.'</style></head><body><header><h1>'.$safeTitle.'</h1><nav class="controls" aria-label="Preview controls"><button id="previous-page" type="button">Previous page</button><label for="page-picker">Page</label><select id="page-picker">'.implode('', $options).'</select><button id="next-page" type="button">Next page</button><label for="zoom">Zoom</label><select id="zoom">'.$zoomOptions.'</select><span id="status" role="status" aria-live="polite">Page 1 of '.$count.'</span></nav><p id="resolution-status" role="status" aria-live="polite">'.$resolutionStatus.'</p><p>Native page images. Viewing does not approve this document. Images do not provide selectable or accessible document text.</p><noscript><p>All pages are shown below. Page controls require JavaScript.</p></noscript></header><main>'.implode('', $sheets).'</main><script nonce="'.$nonce.'">'.$script.'</script></body></html>';
+        $html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'.$escape($policy).'"><meta name="referrer" content="no-referrer"><title>'.$safeTitle.'</title><style nonce="'.$nonce.'">'.$style."\n".$geometryCss.'</style></head><body><header><h1>'.$safeTitle.'</h1><nav class="controls" aria-label="Preview controls"><button id="previous-page" type="button">Previous page</button><label for="page-picker">Page</label><select id="page-picker">'.implode('', $options).'</select><button id="next-page" type="button">Next page</button><label for="zoom">Zoom</label><select id="zoom">'.$zoomOptions.'</select><span id="status" role="status" aria-live="polite">Page 1 of '.$count.'</span></nav>'.$downloadLink.'<p id="resolution-status" role="status" aria-live="polite">'.$resolutionStatus.'</p><p>Native page images. Viewing does not approve this document. Images do not provide selectable or accessible document text.</p><noscript><p>All pages are shown below. Page controls require JavaScript.</p></noscript></header><main>'.implode('', $sheets).'</main><script nonce="'.$nonce.'">'.$script.'</script></body></html>';
         // Per-page base64 padding plus bounded navigation/link/style overhead.
         $maximum = 4 * intdiv($total + 2, 3) + 4 * $count + 16 * 1024 * 1024;
         if (strlen($html) > $maximum) {

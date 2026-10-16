@@ -9,6 +9,7 @@ use Pliego\Laravel\DocumentFactory;
 
 /**
  * @method static \Pliego\Laravel\PendingDocument view(string $name, array $data = [])
+ * @method static \Symfony\Component\HttpFoundation\StreamedResponse downloadResult(\Pliego\Php\RenderResult $result, string $filename = 'document.pdf')
  * @method static \Pliego\Php\PreviewResult previewResult(\Pliego\Php\RenderResult $result)
  * @method static \Pliego\Php\PreviewResolutionResult previewPageResolution(\Pliego\Php\PreviewResult $preview, int $page, int $scale, ?\Pliego\Php\PreviewResolutionCache $cache = null)
  * @method static string previewResolutionResponse(\Pliego\Php\PreviewResult $preview, array $request, ?\Pliego\Php\PreviewResolutionCache $cache = null)

@@ -119,6 +119,14 @@ jobs:
           composer --no-interaction --no-plugins --no-scripts --working-dir=sdk/php install --no-progress
           composer --no-interaction --no-plugins --working-dir=sdk/php test
 
+      - name: Set up the native preview client test runtime
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+
+      - name: Check preview client integrity, cancellation and bounded caches
+        run: PHP_BINARY="$(command -v php)" composer --no-interaction --no-plugins --working-dir=sdk/php test:preview-client
+
       - name: Run focused Laravel package self-test
         run: |
           composer --no-interaction --no-plugins --no-scripts --working-dir=tests/pliego/laravel-invoice install --no-progress
@@ -358,6 +366,8 @@ jobs:
             test 2>&1 | tee "$CONSUMER/proof/laravel-tests.log"
           composer --no-interaction --no-plugins --working-dir="$CONSUMER/vendor/oxhq/pliego-php" \
             test 2>&1 | tee "$CONSUMER/proof/php-tests.log"
+          composer --no-interaction --no-plugins --working-dir="$CONSUMER/vendor/oxhq/pliego-laravel" \
+            test:preview 2>&1 | tee "$CONSUMER/proof/laravel-preview-tests.log"
           python3 <<'PY'
           import json
           import os

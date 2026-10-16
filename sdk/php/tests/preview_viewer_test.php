@@ -128,7 +128,30 @@ foreach ($images[1] as $i => $encoded) {
     viewerExpect(base64_decode($encoded, true) === file_get_contents($preview->jobPath.'/'.$preview->receipt['pages'][$i]['path']), 'inline image differs from hash-bound native bytes');
 }
 
+$normalizeNonce = static function (string $value): string {
+    preg_match('/<style nonce="([A-Za-z0-9+\/=]+)">/', $value, $match);
+    viewerExpect(isset($match[1]), 'viewer nonce is missing');
+
+    return str_replace($match[1], '__NONCE__', $value);
+};
+$downloadEndpoint = '/documents/retained-generation/pdf';
+$downloadLink = '<p><a href="'.$downloadEndpoint.'">Download original PDF</a></p>';
+$download = PreviewViewer::html($preview, $title, null, $downloadEndpoint);
+viewerExpect(substr_count($download, $downloadLink) === 1, 'explicit application download endpoint has no plain link');
+viewerExpect(str_contains($download, '</nav>'.$downloadLink), 'download link is hidden inside JavaScript-only controls');
+viewerExpect($normalizeNonce(str_replace($downloadLink, '', $download)) === $normalizeNonce($html), 'download handoff changes viewer scripts, CSP, approval or page content');
+viewerExpect(! str_contains($html, 'Download original PDF') && $normalizeNonce(PreviewViewer::html($preview, $title, null, null)) === $normalizeNonce($html), 'default viewer unexpectedly offers a download or changed HTML');
+$downloadInjection = '/documents/\'"><script>injected()</script>&pdf';
+$escapedDownload = PreviewViewer::html($preview, downloadEndpoint: $downloadInjection);
+viewerExpect(str_contains($escapedDownload, 'href="/documents/&#039;&quot;&gt;&lt;script&gt;injected()&lt;/script&gt;&amp;pdf"') && ! str_contains($escapedDownload, '<script>injected'), 'download endpoint became executable markup');
+foreach (['', 'document.pdf', '//evil.test/pdf', 'https://evil.test/pdf', 'javascript:alert(1)', 'data:application/pdf,bad', '/\\evil.test/pdf', '/pdf?token=secret', '/pdf#fragment', "/pdf\nInjected", '/pdf%0aInjected', '/pdf%5cevil', '/pdf path', "/pdf\u{0085}control", "/pdf\xffinvalid", '/'.str_repeat('p', 4096)] as $endpoint) {
+    viewerReject(fn () => PreviewViewer::html($preview, downloadEndpoint: $endpoint), 'unsafe download endpoint accepted: '.json_encode($endpoint));
+}
+
 $native = PreviewViewer::html($preview, $title, '/preview/native-detail');
+viewerExpect(! str_contains($native, 'Download original PDF'), 'three-argument native viewer unexpectedly offers a download');
+$nativeDownload = PreviewViewer::html($preview, $title, '/preview/native-detail', $downloadEndpoint);
+viewerExpect(str_contains($nativeDownload, '</nav>'.$downloadLink) && $normalizeNonce(str_replace($downloadLink, '', $nativeDownload)) === $normalizeNonce($native), 'download handoff changes native zoom or requires JavaScript');
 viewerExpect(str_contains($native, '<option value="0.5">50%</option>') && str_contains($native, '<option value="1.25">125%</option>') && str_contains($native, '<option value="4">400%</option>'), 'native viewer lacks 50–400% zoom choices');
 viewerExpect(str_contains($native, 'connect-src &#039;self&#039;') && str_contains($native, 'img-src data: blob:'), 'native viewer CSP does not restrict fetches to the same origin');
 viewerExpect(str_contains($native, '"endpoint":"/preview/native-detail"') && str_contains($native, '"bundle_sha256":"'.$preview->document->deliveryIdentity.'"') && str_contains($native, '"base_preview_sha256":"'.$preview->receiptIdentity.'"'), 'native viewer does not bind requests to this generation and base receipt');
@@ -152,10 +175,12 @@ foreach (['document.pdf', 'scene.json', 'bundle.json', 'preview.json', 'output/p
     $bytes = file_get_contents($preview->jobPath.'/'.$path);
     file_put_contents($preview->jobPath.'/'.$path, $bytes.'changed');
     viewerReject(fn () => PreviewViewer::html($preview), 'changed source/receipt/page accepted: '.$path);
+    viewerReject(fn () => PreviewViewer::html($preview, downloadEndpoint: $downloadEndpoint), 'download handoff accepted changed source/receipt/page: '.$path);
     file_put_contents($preview->jobPath.'/'.$path, $bytes);
 }
 unlink($preview->jobPath.'/output/page-0002.png');
 viewerReject(fn () => PreviewViewer::html($preview), 'pruned page accepted');
+viewerReject(fn () => PreviewViewer::html($preview, downloadEndpoint: $downloadEndpoint), 'download handoff accepted a pruned preview');
 file_put_contents($preview->jobPath.'/output/page-0002.png', viewerPng(2, 3));
 $forged = $preview->receipt;
 $forged['renderer'] = 'pdf-reader';
@@ -187,4 +212,4 @@ if (isset($argv[1])) {
 if (isset($argv[2])) {
     file_put_contents($argv[2], $native);
 }
-echo "Preview viewer: integrity, CSP, native contract, injection, exact geometry, links and 100 pages passed (fixture bytes; no render/approval)\n";
+echo "Preview viewer: integrity, CSP, native contract, download handoff, injection, exact geometry, links and 100 pages passed (fixture bytes; no render/approval)\n";

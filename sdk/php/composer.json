@@ -19,6 +19,12 @@
         "test:windows-job-root": "@php tests/windows_private_job_test.php",
         "test:doctor": "@php tests/doctor_test.php",
         "test:timings": "@php tests/bridge_timings_test.php",
+        "test:preview": [
+            "@php tests/preview_identity_test.php --transport",
+            "@php tests/preview_resolution_test.php",
+            "@php tests/preview_viewer_test.php"
+        ],
+        "test:preview-client": "node tests/preview_viewer_client_test.cjs",
         "test": [
             "@test:api2",
             "@test:api2-render",
@@ -29,6 +35,7 @@
             "@php tests/timeout_test.php",
             "@php tests/retention_test.php",
             "@php tests/doctor_test.php",
+            "@test:preview",
             "@php examples/check-resource-modes.php"
         ]
     }

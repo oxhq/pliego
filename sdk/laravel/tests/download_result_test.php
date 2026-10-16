@@ -15,6 +15,7 @@ use Illuminate\View\Engines\EngineResolver;
 use Illuminate\View\Factory;
 use Illuminate\View\FileViewFinder;
 use Pliego\Laravel\DocumentFactory;
+use Pliego\Laravel\Facades\Document;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\RenderOptions;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -85,6 +86,19 @@ $pending = $factory->view('invoice', ['number' => 42]);
 $result = $pending->render();
 $bytes = $result->bytes();
 $jobs = glob("{$root}/jobs/*");
+$factoryResponse = $factory->downloadResult($result, 'retained.pdf');
+downloadExpect(downloadBody($factoryResponse) === $bytes, 'factory download changed the retained PDF');
+downloadExpect(glob("{$root}/jobs/*") === $jobs, 'factory download rendered another document');
+downloadExpect($factoryResponse->headers->get('Content-Disposition') === 'attachment; filename=retained.pdf', 'factory download lost the filename');
+$container->instance(DocumentFactory::class, $factory);
+Document::setFacadeApplication($container);
+try {
+    downloadExpect(downloadBody(Document::downloadResult($result)) === $bytes, 'facade download changed the retained PDF');
+    downloadExpect(glob("{$root}/jobs/*") === $jobs, 'facade download rendered another document');
+} finally {
+    Document::clearResolvedInstances();
+    Document::setFacadeApplication(null);
+}
 $pending->pageSize('invalid-after-review')->asset('missing.css', "{$root}/missing.css");
 $response = $pending->downloadResult($result, 'invoice.pdf');
 downloadExpect(glob("{$root}/jobs/*") === $jobs, 'result download created another render job');
@@ -137,6 +151,11 @@ foreach (['', '.', '..', '../invoice.pdf', 'dir\\invoice.pdf', "invoice\r\nX-Tes
         throw new RuntimeException('invalid filename was accepted');
     } catch (InvalidArgumentException) {
     }
+    try {
+        $factory->downloadResult($result, $invalid);
+        throw new RuntimeException('factory accepted an invalid filename');
+    } catch (InvalidArgumentException) {
+    }
 }
 $unicode = $pending->downloadResult($result, 'factura-é.pdf');
 downloadExpect(str_contains((string) $unicode->headers->get('Content-Disposition'), "filename*=utf-8''factura-%C3%A9.pdf"), 'Unicode attachment was not safely encoded');
@@ -148,6 +167,12 @@ try {
 } catch (RuntimeException $error) {
     downloadExpect($error->getMessage() === 'rendered PDF does not match its delivery descriptor', 'tamper rejection lost its cause');
 }
+try {
+    $factory->downloadResult($result);
+    throw new RuntimeException('factory accepted a tampered PDF');
+} catch (RuntimeException $error) {
+    downloadExpect($error->getMessage() === 'rendered PDF does not match its delivery descriptor', 'factory tamper rejection lost its cause');
+}
 file_put_contents($result->pdfPath, $bytes);
 
 putenv('PLIEGO_LARAVEL_FAKE_LARGE_PDF=1');
@@ -158,7 +183,7 @@ try {
 }
 $memory = memory_get_usage(true);
 memory_reset_peak_usage();
-$largeResponse = $pending->downloadResult($large);
+$largeResponse = $factory->downloadResult($large);
 $length = 0;
 $hash = hash_init('sha256');
 ob_start(static function (string $chunk) use (&$length, $hash): string {

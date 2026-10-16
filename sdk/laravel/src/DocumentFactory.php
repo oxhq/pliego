@@ -7,6 +7,7 @@ namespace Pliego\Laravel;
 use Closure;
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Contracts\View\Factory as ViewFactory;
+use Pliego\Laravel\Internal\VerifiedPdfDownload;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\PreviewEngine;
 use Pliego\Php\PreviewResolutionCache;
@@ -16,6 +17,7 @@ use Pliego\Php\PreviewResult;
 use Pliego\Php\RenderOptions;
 use Pliego\Php\RenderResult;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final readonly class DocumentFactory
 {
@@ -43,6 +45,12 @@ final readonly class DocumentFactory
             $this->defaultStorageDisk,
             $this->previewEngine,
         );
+    }
+
+    /** Download an explicit retained PDF without creating or rendering a view. */
+    public function downloadResult(RenderResult $result, string $filename = 'document.pdf'): StreamedResponse
+    {
+        return VerifiedPdfDownload::response($result, $filename);
     }
 
     /** Replay an explicit retained generation without rendering a view. */
