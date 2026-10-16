@@ -25,6 +25,7 @@ use Illuminate\View\Factory;
 use Illuminate\View\FileViewFinder;
 use Pliego\Laravel\DocumentFactory;
 use Pliego\Laravel\Exception\DocumentStorageException;
+use Pliego\Laravel\Facades\Document;
 use Pliego\Laravel\StoredDocument;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\Exception\RenderFailedException;
@@ -255,6 +256,17 @@ Facade::setFacadeApplication($app);
 $factory = storageDocumentFactory($root, $filesystems, 'local');
 Storage::fake('archive');
 
+// One-shot storage must reject invalid destinations before accessing any view.
+$preflightJobs = glob("{$root}/jobs/*");
+foreach ([['', 'archive'], ["bad\0path", 'archive'], ['unused.pdf', ''], ['unused.pdf', "bad\0disk"]] as [$path, $disk]) {
+    try {
+        $factory->view('does-not-exist')->store($path, $disk);
+        throw new RuntimeException('invalid destination reached rendering');
+    } catch (InvalidArgumentException) {
+    }
+}
+storageExpect(glob("{$root}/jobs/*") === $preflightJobs, 'invalid destination created a render job');
+
 // Explicit result delivery must not consult the now-mutated request or render again.
 $pending = $factory->view('invoice', ['number' => 46]);
 $reviewed = $pending->render();
@@ -265,6 +277,15 @@ $reused = $pending->storeResult($reviewed, 'invoices/reviewed.pdf', 'archive');
 storageExpect($reused->renderResult === $reviewed, 'storage replaced the reviewed result');
 storageExpect(glob("{$root}/jobs/*") === $jobsBefore, 'result delivery created another render job');
 storageExpect(Storage::disk('archive')->get($reused->path) === $reviewedBytes, 'result delivery changed reviewed bytes');
+
+$fromFactory = $factory->storeResult($reviewed, 'invoices/factory-reviewed.pdf', options: ['visibility' => 'private']);
+storageExpect($fromFactory->disk === 'local' && $fromFactory->renderResult === $reviewed && ! $fromFactory->readbackVerified, 'factory storage lost its default disk or result identity');
+storageExpect(Storage::disk('local')->get($fromFactory->path) === $reviewedBytes, 'factory storage changed retained bytes');
+$app->instance(DocumentFactory::class, $factory);
+$fromFacade = Document::storeResult($reviewed, 'invoices/facade-reviewed.pdf', 'archive', ['visibility' => 'private']);
+storageExpect($fromFacade->disk === 'archive' && $fromFacade->renderResult === $reviewed && ! $fromFacade->readbackVerified, 'facade storage lost its explicit disk or result identity');
+storageExpect(Storage::disk('archive')->get($fromFacade->path) === $reviewedBytes, 'facade storage changed retained bytes');
+storageExpect(glob("{$root}/jobs/*") === $jobsBefore, 'factory or facade storage rendered another document');
 
 // Same-length changes must fail before a storage write, retaining the original evidence.
 file_put_contents($reviewed->pdfPath, str_replace('PDF', 'BAD', $reviewedBytes));
@@ -277,6 +298,31 @@ try {
     storageExpect(! Storage::disk('archive')->exists('invoices/tampered.pdf'), 'integrity failure wrote storage');
 }
 file_put_contents($reviewed->pdfPath, $reviewedBytes);
+
+// Observe the forwarded options at the adapter; Windows mode bits cannot prove
+// a Laravel local disk's private visibility.
+foreach (['factory', 'facade'] as $entryPoint) {
+    foreach (['false', 'throw'] as $mode) {
+        $disk = new StorageWriteFailureDisk($mode);
+        $storage = new StorageWriteFailureFactory($disk);
+        $documents = storageDocumentFactory($root, $storage, 'failure');
+        $store = [$documents, 'storeResult'];
+        if ($entryPoint === 'facade') {
+            $app->instance(DocumentFactory::class, $documents);
+            Document::clearResolvedInstance(DocumentFactory::class);
+            $store = [Document::class, 'storeResult'];
+        }
+        try {
+            $store($reviewed, 'retained-failure.pdf', options: ['visibility' => 'private']);
+            throw new RuntimeException($entryPoint.' returned success after a failed retained write');
+        } catch (DocumentStorageException $error) {
+            storageExpect($error->renderResult === $reviewed && $error->disk === 'failure' && $error->path === 'retained-failure.pdf', $entryPoint.' write failure lost its retained result or destination');
+            storageExpect($error->getPrevious()?->getMessage() === ($mode === 'throw' ? 'synthetic throwing storage write' : 'filesystem write returned false'), $entryPoint.' write failure lost its cause');
+        }
+        storageExpect($storage->requestedDisk === 'failure' && $disk->writtenOptions === ['visibility' => 'private'] && ! is_resource($disk->sourceStream), $entryPoint.' write failure changed its disk/options or leaked a stream');
+    }
+}
+storageExpect(glob("{$root}/jobs/*") === $jobsBefore, 'factory failure rendered another document');
 
 foreach ([$reviewedBytes.'extra', substr($reviewedBytes, 0, -1)] as $wrongSize) {
     file_put_contents($reviewed->pdfPath, $wrongSize);

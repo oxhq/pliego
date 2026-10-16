@@ -7,6 +7,7 @@ namespace Pliego\Laravel;
 use Closure;
 use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Contracts\View\Factory as ViewFactory;
+use Pliego\Laravel\Internal\RetainedPdfStorage;
 use Pliego\Laravel\Internal\VerifiedPdfDownload;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\PreviewEngine;
@@ -51,6 +52,26 @@ final readonly class DocumentFactory
     public function downloadResult(RenderResult $result, string $filename = 'document.pdf'): StreamedResponse
     {
         return VerifiedPdfDownload::response($result, $filename);
+    }
+
+    /**
+     * Store an explicit retained PDF without creating or rendering a view.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function storeResult(RenderResult $result, string $path, ?string $disk = null, array $options = []): StoredDocument
+    {
+        return (new RetainedPdfStorage($this->filesystems, $this->defaultStorageDisk))->storeResult($result, $path, $disk, $options);
+    }
+
+    /**
+     * Store an explicit retained PDF and verify readback through the same disk.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function storeVerifiedResult(RenderResult $result, string $path, ?string $disk = null, array $options = []): StoredDocument
+    {
+        return (new RetainedPdfStorage($this->filesystems, $this->defaultStorageDisk))->storeVerifiedResult($result, $path, $disk, $options);
     }
 
     /** Replay an explicit retained generation without rendering a view. */

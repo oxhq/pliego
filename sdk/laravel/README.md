@@ -79,12 +79,15 @@ To store a result you already rendered, use `storeResult()`:
 ```php
 $document = Document::view('invoice', ['rows' => $rows]);
 $result = $document->render();
-$stored = $document->storeResult($result, 'invoices/42.pdf', 'private');
+$stored = Document::storeResult($result, 'invoices/42.pdf', 'private');
 ```
 
 `storeResult()` verifies the PDF snapshot against the result's API 2 hash and byte
 length, then writes that same snapshot without rendering again. Changes to the
-request builder do not change this result. An altered, missing or pruned PDF fails
+request builder do not change this result. The factory and facade accept retained
+results directly, so storage routes and queues need no Blade view or pending
+builder; the pending builder methods remain available with the same checks.
+An altered, missing or pruned PDF fails
 before storage; descriptor-free API 1 results are unsupported by this method.
 Large snapshots spill to temporary disk. Filesystem failures retain the result in
 `DocumentStorageException`.
@@ -93,7 +96,7 @@ For storage that must be read back before recording application success, use
 `storeVerifiedResult()` with the reviewed generation:
 
 ```php
-$stored = $document->storeVerifiedResult($reviewed->result(), 'invoices/42.pdf', 'private');
+$stored = Document::storeVerifiedResult($reviewed->result(), 'invoices/42.pdf', 'private');
 $stored->readbackVerified; // true after exact byte-length and SHA-256 readback
 ```
 

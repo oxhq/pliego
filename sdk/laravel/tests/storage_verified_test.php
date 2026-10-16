@@ -12,7 +12,9 @@ use Illuminate\Support\Arr;
 use Illuminate\View\Engines\EngineResolver;
 use Illuminate\View\Factory;
 use Illuminate\View\FileViewFinder;
+use Pliego\Laravel\DocumentFactory;
 use Pliego\Laravel\Exception\DocumentStorageException;
+use Pliego\Laravel\Facades\Document;
 use Pliego\Laravel\PendingDocument;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\RenderOptions;
@@ -209,6 +211,9 @@ $views = new Factory(new EngineResolver, new FileViewFinder(new Filesystem, [$ro
 $makePending = static function (FilesystemFactory $filesystems) use ($views, $root): PendingDocument {
     return new PendingDocument($views, new DocumentEngine(['never-render'], $root.'/jobs'), new RenderOptions, 'never-render', [], $filesystems, 'private');
 };
+$makeFactory = static function (FilesystemFactory $filesystems) use ($views, $root): DocumentFactory {
+    return new DocumentFactory($views, new DocumentEngine(['never-render'], $root.'/jobs'), new RenderOptions, $filesystems, 'private');
+};
 try {
     // Actual Illuminate/Flysystem local adapter, not a filesystem mock.
     $app->instance('config', new class(['filesystems' => ['disks' => ['private' => ['driver' => 'local', 'root' => $root.'/local', 'throw' => true]]]]) extends ArrayObject
@@ -224,25 +229,45 @@ try {
     verifiedExpect($stored->readbackVerified && $stored->renderResult === $result, 'verified local receipt missing');
     verifiedExpect($factory->resolutions === 1 && $local->get('invoice.pdf') === $pdf, 'local exact readback failed');
 
-    foreach (['success', 'upload-closed', 'truncate', 'corrupt', 'extra', 'unreadable', 'nonresource', 'read-throw', 'read-error', 'stalled', 'write-false', 'write-throw'] as $mode) {
-        $disk = new VerifiedTestDisk($mode);
-        $factory = new VerifiedTestFactory($disk);
-        $pending = $makePending($factory);
-        $error = null;
-        $receipt = null;
-        try {
-            $receipt = $pending->storeVerifiedResult($result, 'fixed.pdf', options: ['visibility' => 'private']);
-        } catch (DocumentStorageException $caught) {
-            $error = $caught;
-        }
-        $success = in_array($mode, ['success', 'upload-closed'], true);
-        verifiedExpect($success ? $receipt?->readbackVerified === true && $error === null : $receipt === null && $error?->renderResult === $result, $mode.' returned incorrect success/failure');
-        verifiedExpect($factory->resolutions === 1 && $disk->writes === 1 && $disk->deletes === 0, $mode.' retried/resolved/deleted');
-        verifiedExpect($disk->reads === (str_starts_with($mode, 'write-') ? 0 : 1), $mode.' incorrect read count');
-        verifiedExpect(! is_resource($disk->upload) && ! is_resource($disk->download), $mode.' leaked stream');
-        verifiedExpect($disk->options === ['visibility' => 'private'], $mode.' changed options');
-        if ($mode === 'extra') {
-            verifiedExpect(VerifiedFaultStream::$closedPosition === strlen($pdf) + 1, 'oversized stream consumed beyond expected+1');
+    $factory = new VerifiedTestFactory($local);
+    $documents = $makeFactory($factory);
+    $stored = $documents->storeVerifiedResult($result, 'factory.pdf', options: ['visibility' => 'private']);
+    verifiedExpect($stored->readbackVerified && $stored->renderResult === $result && $stored->disk === 'private' && $stored->path === 'factory.pdf', 'factory verified storage lost its receipt or default disk');
+    verifiedExpect($factory->resolutions === 1 && $local->get('factory.pdf') === $pdf, 'factory local exact readback failed');
+    $factory = new VerifiedTestFactory($local);
+    $app->instance(DocumentFactory::class, $makeFactory($factory));
+    Document::setFacadeApplication($app);
+    $stored = Document::storeVerifiedResult($result, 'facade.pdf', 'private', ['visibility' => 'private']);
+    verifiedExpect($stored->readbackVerified && $stored->renderResult === $result && $stored->path === 'facade.pdf', 'facade verified storage lost its receipt');
+    verifiedExpect($factory->resolutions === 1 && $local->get('facade.pdf') === $pdf, 'facade local exact readback failed');
+
+    foreach (['factory', 'facade'] as $entryPoint) {
+        foreach (['success', 'upload-closed', 'truncate', 'corrupt', 'extra', 'unreadable', 'nonresource', 'read-throw', 'read-error', 'stalled', 'write-false', 'write-throw'] as $mode) {
+            $disk = new VerifiedTestDisk($mode);
+            $factory = new VerifiedTestFactory($disk);
+            $documents = $makeFactory($factory);
+            $store = [$documents, 'storeVerifiedResult'];
+            if ($entryPoint === 'facade') {
+                $app->instance(DocumentFactory::class, $documents);
+                Document::clearResolvedInstance(DocumentFactory::class);
+                $store = [Document::class, 'storeVerifiedResult'];
+            }
+            $error = null;
+            $receipt = null;
+            try {
+                $receipt = $store($result, 'fixed.pdf', options: ['visibility' => 'private']);
+            } catch (DocumentStorageException $caught) {
+                $error = $caught;
+            }
+            $success = in_array($mode, ['success', 'upload-closed'], true);
+            verifiedExpect($success ? $receipt?->readbackVerified === true && $error === null : $receipt === null && $error?->renderResult === $result, $entryPoint.' '.$mode.' returned incorrect success/failure');
+            verifiedExpect($factory->resolutions === 1 && $disk->writes === 1 && $disk->deletes === 0, $entryPoint.' '.$mode.' retried/resolved/deleted');
+            verifiedExpect($disk->reads === (str_starts_with($mode, 'write-') ? 0 : 1), $entryPoint.' '.$mode.' incorrect read count');
+            verifiedExpect(! is_resource($disk->upload) && ! is_resource($disk->download), $entryPoint.' '.$mode.' leaked stream');
+            verifiedExpect($disk->options === ['visibility' => 'private'], $entryPoint.' '.$mode.' changed options');
+            if ($mode === 'extra') {
+                verifiedExpect(VerifiedFaultStream::$closedPosition === strlen($pdf) + 1, 'oversized stream consumed beyond expected+1');
+            }
         }
     }
     // Legacy write acknowledgement remains explicit, including write-only disks.
@@ -253,14 +278,16 @@ try {
     file_put_contents($result->pdfPath, 'tampered');
     $disk = new VerifiedTestDisk('success');
     try {
-        $makePending(new VerifiedTestFactory($disk))->storeVerifiedResult($result, 'tampered.pdf');
+        $makeFactory(new VerifiedTestFactory($disk))->storeVerifiedResult($result, 'tampered.pdf');
         throw new RuntimeException('tampered PDF accepted');
     } catch (DocumentStorageException $error) {
         verifiedExpect($error->renderResult === $result && $disk->writes === 0, 'tamper wrote/lost original result');
     }
     verifiedExpect(glob($root.'/jobs/*') === [], 'verified storage rendered a new job');
-    echo "Verified storage: real local adapter and 12 adapter modes passed; exact bounded readback, no rerender.\n";
+    echo "Verified storage: real local adapter, factory/facade and 12 adapter modes passed; exact bounded readback, no rerender.\n";
 } finally {
+    Document::clearResolvedInstances();
+    Document::setFacadeApplication(null);
     $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
     foreach ($iterator as $entry) {
         $entry->isDir() && ! $entry->isLink() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
