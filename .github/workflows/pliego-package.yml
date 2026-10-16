@@ -65,6 +65,7 @@ jobs:
         run: |
           python python/check_pliego_version.py --self-test
           python python/check_pliego_release_archive.py --self-test --check-source-assets .
+          python python/test_package_pliego_release.py
           python ports/pliego/tests/check_api2_headerless_tables.py --self-test
 
   package:
@@ -262,7 +263,7 @@ jobs:
             exit 1
           fi
           python python/check_pliego_version.py "dist/$bundle/VERSION.txt" --pliego-version "$PLIEGO_VERSION" --servo-version "$SERVO_VERSION" --git-sha "$revision" --servo-base-sha "$SERVO_BASE_SHA"
-          tar -C dist -czf "dist/$archive" "$bundle"
+          python python/package_pliego_release.py "dist/$bundle" "dist/$archive" --bundle '${{ matrix.bundle }}' --version "$PLIEGO_VERSION"
           python python/check_pliego_release_archive.py "dist/$archive" --version "$PLIEGO_VERSION" --bundle '${{ matrix.bundle }}' --repository-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --servo-version "$SERVO_VERSION" --git-sha "$revision" --servo-base-sha "$SERVO_BASE_SHA"
           python -c 'import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")' "dist/$archive" > "dist/$archive.sha256"
 
@@ -343,7 +344,8 @@ jobs:
           }
           python python/check_pliego_version.py "$directory\VERSION.txt" --pliego-version "$env:PLIEGO_VERSION" --servo-version "$env:SERVO_VERSION" --git-sha "$revision" --servo-base-sha "$env:SERVO_BASE_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path $directory -DestinationPath "dist/$archive"
+          python python/package_pliego_release.py "$directory" "dist/$archive" --bundle '${{ matrix.bundle }}' --version "$env:PLIEGO_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python python/check_pliego_release_archive.py "dist/$archive" --version "$env:PLIEGO_VERSION" --bundle '${{ matrix.bundle }}' --repository-url "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY" --servo-version "$env:SERVO_VERSION" --git-sha "$revision" --servo-base-sha "$env:SERVO_BASE_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash "dist/$archive" -Algorithm SHA256).Hash.ToLowerInvariant()
