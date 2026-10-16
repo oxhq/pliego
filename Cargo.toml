@@ -11,7 +11,7 @@ members = [
     "tests/unit/*",
 ]
 default-members = ["ports/servoshell"]
-exclude = [".cargo", "support/crown"]
+exclude = [".cargo", "support/crown", "ports/pliego/vendor/krilla-0.8.2"]
 
 [workspace.package]
 version = "0.4.0"
@@ -430,6 +430,8 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+# Preserve small positioned glyph offsets without changing scene metrics.
+krilla = { path = "ports/pliego/vendor/krilla-0.8.2" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

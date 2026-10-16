@@ -490,6 +490,176 @@ fn preserves_shared_text_clusters_with_actual_text() {
 }
 
 #[test]
+fn preserves_canonical_subpixel_origins_across_vertical_singleton_groups() {
+    // A public v2 app unit is 1/60 CSS px. At 32px this offset is below
+    // Krilla's singleton 0.001em shortcut, which must not erase the origin.
+    // A larger offset is a control, and a far interior glyph checks that an
+    // opacity Form retains its original extent when the next origin goes back.
+    for (middle_x, middle_id, middle_advance, synthetic_bold, alpha) in [
+        (28.0 + 1.0 / 60.0, 76, 0.0, false, 1.0),
+        (28.0 - 1.0 / 60.0, 76, 0.0, false, 1.0),
+        (52.0 + 1.0 / 60.0, 76, 0.0, false, 1.0),
+        (28.0 + 1.0 / 60.0, 76, 0.0, true, 0.5),
+        (120.0, 43, 24.0, true, 0.5),
+    ] {
+        for shared_cluster in [false, true] {
+            let text = if middle_id == 43 { "HHH" } else { "HiH" };
+            let source = DocumentScene::new(Page {
+                size: Size {
+                    width: 200.0,
+                    height: 200.0,
+                },
+                operations: vec![Operation::Text {
+                    text: text.into(),
+                    font: FONT_ID.into(),
+                    font_size: 32.0,
+                    color: Color {
+                        a: alpha,
+                        ..Color::default()
+                    },
+                    glyphs: [
+                        (43, 20.0, 30.0, 8.0),
+                        (middle_id, middle_x, 29.0, middle_advance),
+                        (43, 28.0, 30.0, 8.0),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (id, x, y, advance))| Glyph {
+                        id,
+                        x,
+                        y,
+                        advance,
+                        text_range: Some(if shared_cluster {
+                            Utf8Range { start: 0, end: 3 }
+                        } else {
+                            Utf8Range {
+                                start: index as u32,
+                                end: index as u32 + 1,
+                            }
+                        }),
+                    })
+                    .collect(),
+                    meta: OperationMeta::default(),
+                }],
+            });
+            let before = source.clone();
+            let pdf = render_document_pdf(
+                &source,
+                |font| {
+                    let mut resource = fixture_font(font)?;
+                    resource.synthetic_bold = synthetic_bold;
+                    Some(resource)
+                },
+                |_| None,
+            )
+            .unwrap();
+            assert_eq!(
+                source, before,
+                "PDF export must not rewrite retained geometry"
+            );
+            let streams = decoded_streams(&pdf);
+            if synthetic_bold {
+                assert!(contains(&pdf, b"/Transparency"));
+                if middle_x == 120.0 {
+                    assert!(
+                        number_arrays::<4>(&pdf, b"/BBox")
+                            .iter()
+                            .any(|bounds| bounds[2] >= 108.0),
+                        "the isolated Form must retain the interior glyph's original 144px extent"
+                    );
+                }
+            }
+            let origins: Vec<_> = streams
+                .iter()
+                .flat_map(|stream| {
+                    let content = String::from_utf8_lossy(stream);
+                    content
+                        .match_indices(" Tm")
+                        .filter_map(|(offset, _)| {
+                            let font_command = content[..offset]
+                                .rsplit_once(" Tf")
+                                .expect("text font precedes matrix")
+                                .0;
+                            assert_eq!(
+                                font_command
+                                    .split_whitespace()
+                                    .last()
+                                    .unwrap()
+                                    .parse::<f64>()
+                                    .unwrap(),
+                                24.0
+                            );
+                            let mut values: Vec<f64> = content[..offset]
+                                .split_whitespace()
+                                .rev()
+                                .take(6)
+                                .map(str::parse)
+                                .collect::<Result<_, _>>()
+                                .ok()?;
+                            values.reverse();
+                            if values.len() != 6 {
+                                return None;
+                            }
+                            // These fixtures deliberately make every group a single
+                            // two-byte CID. Its first origin depends only on Tm and
+                            // any TJ numbers before that string, not on font widths.
+                            let showing = content[offset + 3..].trim_start();
+                            let adjustment = if let Some(array) = showing.strip_prefix('[') {
+                                let prefix = array
+                                    .split_once('(')
+                                    .expect("one CID string follows TJ adjustment")
+                                    .0;
+                                prefix
+                                    .split_whitespace()
+                                    .map(|number| {
+                                        number
+                                            .parse::<f64>()
+                                            .expect("numeric leading TJ adjustment")
+                                    })
+                                    .sum::<f64>()
+                            } else {
+                                assert!(showing.starts_with('('), "singleton must use Tj or TJ");
+                                0.0
+                            };
+                            Some([values[4] - adjustment * 24.0 / 1000.0, values[5]])
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let expected = [[15.0, 22.5], [middle_x * 0.75, 21.75], [21.0, 22.5]];
+            assert_eq!(
+                origins.len(),
+                expected.len(),
+                "each vertical group must retain its text matrix"
+            );
+            for (actual, expected) in origins.iter().zip(expected) {
+                for (actual, expected) in actual.iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 0.75 / 1024.0,
+                        "PDF origin {actual} differs from retained {expected}; middle_x={middle_x}, shared_cluster={shared_cluster}"
+                    );
+                }
+            }
+            if shared_cluster {
+                assert_eq!(
+                    streams
+                        .iter()
+                        .map(|stream| occurrences(stream, b"/ActualText"))
+                        .sum::<usize>(),
+                    1,
+                    "the complete shaping cluster must remain one ActualText span"
+                );
+                assert!(
+                    streams
+                        .iter()
+                        .any(|stream| contains(stream, format!("({text})").as_bytes()))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn emits_descending_rtl_ranges_as_one_logical_actual_text_span() {
     let mut rtl = scene();
     let Operation::Text { glyphs, .. } = &mut rtl.pages[0].operations[0] else {
