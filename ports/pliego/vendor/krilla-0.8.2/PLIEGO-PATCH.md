@@ -3,6 +3,9 @@
 This directory retains the complete crates.io package pinned by the Pliego lockfile
 (archive SHA-256 in `PLIEGO-PATCH.json`). Original package files, authorship,
 dual MIT/Apache-2.0 declaration, ICC profiles and examples are preserved.
+The repository-level upstream license texts and acknowledgement omitted from the
+published package are retained separately at `licenses/krilla-0.8.2` in the Pliego
+repository and accompany native runtime archives.
 
 One condition in `src/content.rs` is changed: the singleton `Tj` optimization is
 used only when `x_offset` is exactly zero. Previously its 0.001em comparison could
