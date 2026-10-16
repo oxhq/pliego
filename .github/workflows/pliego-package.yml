@@ -244,7 +244,7 @@ jobs:
           cp -R licenses/krilla-0.8.2 "dist/$bundle/licenses/krilla-0.8.2"
           printf 'Repository: %s/%s\nSource: %s/%s/tree/v%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$PLIEGO_VERSION" > "dist/$bundle/SOURCE.txt"
           python python/check_pliego_release_archive.py --native-inventory '${{ matrix.bundle }}' > "dist/$bundle/NATIVE-LIBRARIES.txt"
-          printf '%s\n' '1. Verify the adjacent SHA-256 file.' '2. Put pliego on PATH or set PLIEGO_BINARY.' '3. Run pliego --version.' > "dist/$bundle/INSTALL.txt"
+          python python/check_pliego_release_archive.py --install-instructions '${{ matrix.bundle }}' --version "$PLIEGO_VERSION" > "dist/$bundle/INSTALL.txt"
           revision="$(git rev-parse --short HEAD)"
           help_stdout="$RUNNER_TEMP/pliego-help-${{ matrix.bundle }}.txt"
           "dist/$bundle/pliego" --help > "$help_stdout"
@@ -291,7 +291,8 @@ jobs:
           Copy-Item -LiteralPath licenses\zlib-1.3.2 -Destination $licenses -Recurse
           @("Repository: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY", "Source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/v$env:PLIEGO_VERSION") | Set-Content "$directory\SOURCE.txt" -Encoding utf8
           python python/check_pliego_release_archive.py --native-inventory '${{ matrix.bundle }}' | Set-Content "$directory\NATIVE-LIBRARIES.txt" -Encoding utf8
-          @('1. Verify the adjacent SHA-256 file.', '2. Put pliego.exe on PATH or set PLIEGO_BINARY.', '3. Run pliego.exe --version.') | Set-Content "$directory\INSTALL.txt" -Encoding ascii
+          python python/check_pliego_release_archive.py --install-instructions '${{ matrix.bundle }}' --version "$env:PLIEGO_VERSION" | Set-Content "$directory\INSTALL.txt" -Encoding ascii
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $revision = git rev-parse --short HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $help = (& "$directory\pliego.exe" --help | Out-String)

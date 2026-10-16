@@ -98,6 +98,7 @@ SOURCE_SHA256 = {
     "licenses/zlib-1.3.2/LICENSE": "e32ff4e00d9d94930537635291da39e7e612703334bf6fde8c7f1686fe8a45a2",
 }
 MAX_NOTICE_SIZE = 16 * 1024 * 1024
+BUNDLES = ("linux-x86_64", "windows-x86_64", "macos-x86_64", "macos-aarch64")
 
 
 def _source_text(repository_url: str, version: str) -> str:
@@ -113,6 +114,64 @@ def _native_libraries_text(bundle: str) -> str:
         libraries = "none\n"
     separator = "\n" if bundle.startswith("windows-") else " "
     return f"Artifact: {bundle}\nBundled native libraries:{separator}{libraries}"
+
+
+def _requires_platform_install(version: str) -> bool:
+    components = version.split(".", 2)
+    if len(components) != 3 or not all(part.isdecimal() for part in components[:2]):
+        raise ValueError(f"invalid version for INSTALL.txt contract: {version}")
+    return tuple(map(int, components[:2])) >= (0, 4)
+
+
+def _install_text(bundle: str, version: str) -> str:
+    binary = "pliego.exe" if bundle.startswith("windows-") else "pliego"
+    if not _requires_platform_install(version):
+        # Published 0.3.x archives are immutable and use these exact three lines.
+        return (
+            "1. Verify the adjacent SHA-256 file.\n"
+            f"2. Put {binary} on PATH or set PLIEGO_BINARY.\n"
+            f"3. Run {binary} --version.\n"
+        )
+    common = (
+        f"Pliego native runtime: {bundle}\n\n"
+        "1. Verify the adjacent SHA-256 file before unpacking.\n"
+        "2. Install the platform prerequisites below.\n"
+        f"3. Put {binary} on PATH or set PLIEGO_BINARY to its absolute path.\n"
+        "4. Invoke the installed executable with --version, then --contract-probe.\n\n"
+    )
+    if bundle == "linux-x86_64":
+        return common + (
+            "Linux x86_64 baseline: Ubuntu 22.04.\n"
+            "Install the runtime dependencies with the system package manager:\n"
+            "  sudo apt-get update\n"
+            "  sudo apt-get install --yes --no-install-recommends "
+            "ca-certificates libfontconfig1 libegl1 libgl1-mesa-dri\n"
+            "Keep the system CA certificate store populated, including for offline documents.\n\n"
+            "For headless use, set XDG_RUNTIME_DIR to a writable, short private directory\n"
+            "owned by the rendering user with mode 0700. For example, as that user:\n"
+            '  export XDG_RUNTIME_DIR="$(mktemp -d /tmp/pliego-xdg.XXXXXX)"\n'
+            '  chmod 0700 "$XDG_RUNTIME_DIR"\n'
+            "Keep that directory for the rendering process lifetime and remove it after use.\n"
+            "Avoid long application/storage paths: local Unix socket paths have a length limit.\n"
+            "No display server or Xvfb is required.\n"
+        )
+    if bundle == "windows-x86_64":
+        return common + (
+            "Windows x64 requires the latest Microsoft Visual C++ v14 Redistributable:\n"
+            "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist\n"
+            "Keep the bundled libEGL.dll and libGLESv2.dll beside pliego.exe.\n"
+        )
+    if bundle in ("macos-x86_64", "macos-aarch64"):
+        signing = (
+            "The Intel binary is unsigned."
+            if bundle == "macos-x86_64" else "The Apple Silicon binary is ad-hoc signed."
+        )
+        return common + (
+            "macOS 13 or newer is required.\n"
+            f"{signing}\n"
+            "This bundle is not Developer ID signed or notarized.\n"
+        )
+    raise ValueError(f"unsupported runtime bundle: {bundle}")
 
 
 def _member_parts(name: str) -> tuple[str, ...]:
@@ -206,6 +265,12 @@ def check_archive(
     servo_base_sha: str,
 ) -> list[str]:
     errors: list[str] = []
+    if bundle not in BUNDLES:
+        return [f"unsupported runtime bundle: {bundle}"]
+    try:
+        require_platform_install = _requires_platform_install(version)
+    except ValueError as error:
+        return [str(error)]
     expected_root = f"pliego-{version}-{bundle}"
     extension = ".zip" if bundle.startswith("windows-") else ".tar.gz"
     if archive.name != f"{expected_root}{extension}":
@@ -236,6 +301,8 @@ def check_archive(
         "SOURCE.txt": _source_text(repository_url, version),
         "NATIVE-LIBRARIES.txt": _native_libraries_text(bundle),
     }
+    if require_platform_install:
+        expected_text["INSTALL.txt"] = _install_text(bundle, version)
     for relative, expected in expected_text.items():
         payload = payloads.get(relative)
         if payload is None:
@@ -316,6 +383,7 @@ def _fixture_files(
     servo_base_sha: str,
 ) -> dict[str, bytes]:
     files = {relative: b"fixture\n" for relative in COMMON_FILES}
+    files["INSTALL.txt"] = _install_text(bundle, version).encode()
     files["SOURCE.txt"] = _source_text(repository_url, version).encode()
     files["NATIVE-LIBRARIES.txt"] = _native_libraries_text(bundle).encode()
     files["VERSION.txt"] = expected_version_payload(
@@ -348,7 +416,7 @@ def _write_fixture(archive: Path, root: str, files: dict[str, bytes]) -> None:
 
 
 def self_test() -> None:
-    version = "0.0.0-test"
+    version = "0.4.0-test"
     repository_url = "https://github.com/oxhq/pliego"
     identity = {
         "servo_version": "0.4.0-test",
@@ -401,6 +469,49 @@ def self_test() -> None:
                 repository_url=repository_url,
                 **identity,
             )
+            install = files["INSTALL.txt"]
+            assert f"Pliego native runtime: {bundle}\n".encode() in install
+            assert b"--contract-probe" in install
+            if bundle == "linux-x86_64":
+                for prerequisite in (
+                    b"Ubuntu 22.04", b"ca-certificates", b"libfontconfig1", b"libegl1", b"libgl1-mesa-dri",
+                    b"offline documents", b"XDG_RUNTIME_DIR", b"0700", b"mktemp -d /tmp/", b"No display server or Xvfb",
+                ):
+                    assert prerequisite in install
+            elif bundle == "windows-x86_64":
+                assert b"Microsoft Visual C++ v14 Redistributable" in install
+                assert b"libEGL.dll and libGLESv2.dll beside pliego.exe" in install
+            else:
+                assert b"macOS 13 or newer" in install
+                assert b"not Developer ID signed or notarized" in install
+                expected_signing = (
+                    b"Intel binary is unsigned"
+                    if bundle == "macos-x86_64" else b"Apple Silicon binary is ad-hoc signed"
+                )
+                assert expected_signing in install
+            invalid_installs = [
+                b"1. Verify the adjacent SHA-256 file.\n2. Put pliego on PATH.\n3. Run pliego --version.\n",
+                *(_install_text(other, version).encode() for other in BUNDLES if other != bundle),
+                install.replace(b"--contract-probe", b"--help"),
+                b"\xff\n",
+            ]
+            for replacement in invalid_installs:
+                _write_fixture(archive, root, {**files, "INSTALL.txt": replacement})
+                expected_error = (
+                    "INSTALL.txt must be UTF-8" if replacement == b"\xff\n"
+                    else "INSTALL.txt does not match the release contract"
+                )
+                assert check_archive(
+                    archive,
+                    version=version,
+                    bundle=bundle,
+                    repository_url=repository_url,
+                    **identity,
+                ) == [expected_error]
+            _write_fixture(archive, root, {**files, "INSTALL.txt": install.replace(b"\n", b"\r\n")})
+            assert not check_archive(
+                archive, version=version, bundle=bundle, repository_url=repository_url, **identity,
+            )
             for extra in (
                 "benchmarks/integration/real_documents/fixtures/invobook/input.html",
                 "source/simple.repaired.blade.php",
@@ -415,6 +526,44 @@ def self_test() -> None:
                     repository_url=repository_url,
                     **identity,
                 ) == [f"unexpected runtime file: {extra}"]
+
+        for bundle in BUNDLES:
+            historical_version = "0.3.3"
+            root = f"pliego-{historical_version}-{bundle}"
+            extension = ".zip" if bundle.startswith("windows-") else ".tar.gz"
+            archive = directory / f"{root}{extension}"
+            files = _fixture_files(historical_version, bundle, repository_url, **identity)
+            binary = "pliego.exe" if bundle.startswith("windows-") else "pliego"
+            files["INSTALL.txt"] = (
+                "1. Verify the adjacent SHA-256 file.\n"
+                f"2. Put {binary} on PATH or set PLIEGO_BINARY.\n"
+                f"3. Run {binary} --version.\n"
+            ).encode()
+            historical_install = files["INSTALL.txt"]
+            for payload in (
+                historical_install,
+                historical_install.replace(b"\n", b"\r\n"),
+                b"Historical release installation instructions.\n",
+            ):
+                _write_fixture(archive, root, {**files, "INSTALL.txt": payload})
+                assert not check_archive(
+                    archive, version=historical_version, bundle=bundle, repository_url=repository_url, **identity,
+                )
+            for payload, expected_error in (
+                (None, "missing required file: INSTALL.txt"),
+                (b"", "required file is empty: INSTALL.txt"),
+            ):
+                historical_files = dict(files)
+                if payload is None:
+                    del historical_files["INSTALL.txt"]
+                else:
+                    historical_files["INSTALL.txt"] = payload
+                _write_fixture(archive, root, historical_files)
+                assert check_archive(
+                    archive, version=historical_version, bundle=bundle, repository_url=repository_url, **identity,
+                ) == [expected_error]
+            for candidate in ("0.4.0", "0.4.0-rc.1", "0.4.1", "1.0.0"):
+                assert _install_text(bundle, candidate) == _install_text(bundle, version)
 
         root = f"pliego-{version}-windows-x86_64"
         archive = directory / f"{root}.zip"
@@ -555,21 +704,25 @@ def main() -> int:
     parser.add_argument("--git-sha")
     parser.add_argument("--servo-base-sha")
     parser.add_argument("--check-source-assets", type=Path)
-    parser.add_argument(
+    generated_text = parser.add_mutually_exclusive_group()
+    generated_text.add_argument(
         "--native-inventory",
-        choices=("linux-x86_64", "windows-x86_64", "macos-x86_64", "macos-aarch64"),
+        choices=BUNDLES,
+    )
+    generated_text.add_argument(
+        "--install-instructions",
+        choices=BUNDLES,
     )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
-    if args.native_inventory is not None:
+    if args.native_inventory is not None or args.install_instructions is not None:
         if (
             any(
                 value is not None
                 for value in (
                     args.archive,
                     args.bundle,
-                    args.version,
                     args.repository_url,
                     args.servo_version,
                     args.git_sha,
@@ -578,9 +731,18 @@ def main() -> int:
                 )
             )
             or args.self_test
+            or (args.native_inventory is not None and args.version is not None)
         ):
-            parser.error("--native-inventory cannot be combined with validation inputs")
-        sys.stdout.write(_native_libraries_text(args.native_inventory))
+            parser.error("text generation cannot be combined with validation inputs")
+        if args.install_instructions is not None and args.version is None:
+            parser.error("--install-instructions requires --version")
+        try:
+            sys.stdout.write(
+                _native_libraries_text(args.native_inventory)
+                if args.native_inventory is not None else _install_text(args.install_instructions, args.version)
+            )
+        except ValueError as error:
+            parser.error(str(error))
         return 0
     if (args.self_test or args.check_source_assets is not None) and any(
         value is not None
