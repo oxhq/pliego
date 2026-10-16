@@ -20,6 +20,10 @@ const AUREUS_DOCUMENTS = [
         'family' => 'aureus-manufacturing-008-font-closed', 'orientation' => 'portrait',
         'page' => '47622x67351au', 'margins' => '2721,2721,2721,2721au', 'faces' => 2,
     ],
+    '8b578de169214472523eda2f7abaf203699da8087d04df4c89f7d35a796057b3' => [
+        'family' => 'aureus-manufacturing-multipage-120', 'orientation' => 'portrait',
+        'page' => '47622x67351au', 'margins' => '2721,2721,2721,2721au', 'faces' => 2,
+    ],
 ];
 
 /** @return array{0: array, 1: array, 2: Application} */
@@ -47,7 +51,7 @@ function aureus_render(array $arguments): void
     [$input, $options, $artifacts] = rd_render_paths($arguments);
     $html = (string) file_get_contents($input);
     $profile = AUREUS_DOCUMENTS[hash('sha256', $html)] ?? null;
-    rd_require(is_array($profile), 'Input is not one of the two frozen Aureus documents.');
+    rd_require(is_array($profile), 'Input is not a frozen Aureus document.');
     $inputFonts = rd_font_closure(dirname($input).'/resources', $profile['faces']);
     rd_require($options['--page-size'] === $profile['page'] && $options['--page-margins'] === $profile['margins'], 'Requested geometry differs from the frozen original action.');
     [$runtime, $config, $container] = aureus_runtime();

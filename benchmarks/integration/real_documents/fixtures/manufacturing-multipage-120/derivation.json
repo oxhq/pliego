@@ -1,0 +1,36 @@
+{
+  "schema": "pliego.manufacturing-multipage-derivation.v1",
+  "track": "aureus-manufacturing-multipage-120",
+  "sourceRepository": "https://github.com/aureuserp/aureuserp",
+  "sourceCommit": "d7e0ad85ae8fdea91d1cb1895a81000c332e830c",
+  "originalCorpusManifestSha256": "c58282ccb1ac1b15d5dbae801c6c94f4a66865890d346779499ab952e7b2a7df",
+  "originalHtmlSha256": "a08f2e7250be77df689e62768b5929bed7a41ed9d4ae1783a0e297fc709f2c3c",
+  "generatorSha256": "74c5f32e21539297b5d6b8c692a782844f9998b913785a418885fbd99a406c23",
+  "changes": [
+    {
+      "kind": "components-tbody",
+      "originalRows": 3,
+      "rows": 120,
+      "originalContentSha256": "1846d876b27b4c20d293b7eba9af3cdc7835ec467c0d528ccf6929428e2dabd7",
+      "recipe": "MP0001..MP0120 in ascending order; perUnit cycles 2,1,0.5; required=consumed=perUnit*5 using Decimal; two decimal places."
+    },
+    {
+      "kind": "literal-page-label",
+      "from": "1 / 1",
+      "to": "Report",
+      "occurrences": 2
+    }
+  ],
+  "unchanged": [
+    "all CSS and table structure outside the component tbody",
+    "original quantity/product/two operation rows",
+    "three original Code128 HTML bar sequences including zero-width terminal boxes",
+    "normal-flow header/footer",
+    "font/resource/license bytes",
+    "request page geometry and original dompdf options"
+  ],
+  "applicationActionReexecuted": false,
+  "newWorkflowExecuted": false,
+  "independentAdoption": false,
+  "benchmarkQualified": false
+}

@@ -21,6 +21,19 @@ import run_real_document_comparison as campaign
 
 
 class ModernizedIdentityTests(unittest.TestCase):
+    def test_multipage_manufacturing_routes_the_same_frozen_input_to_both_providers(self) -> None:
+        track, fixture, corpus = campaign.configuration(campaign.HERE / "real_documents.json", "aureus-manufacturing-multipage-120")
+        self.assertEqual(track["family"], "manufacturing_multipage")
+        self.assertEqual(fixture["page_size"], "47622x67351au")
+        self.assertEqual(fixture["page_margins"], "2721,2721,2721,2721au")
+        self.assertNotIn("page_count", fixture["correctness"])
+        for provider in (campaign.TARGET, "legacy"):
+            command = campaign.oracle_command(track, corpus, provider, Path("retained"), Path("oracle"), Path("poppler"))
+            self.assertEqual(Path(command[1]).name, "manufacturing_multipage_oracle.py")
+            self.assertEqual(command[command.index("--corpus") + 1], str(corpus))
+            self.assertEqual(command[command.index("--provider") + 1], "pliego" if provider == campaign.TARGET else "dompdf")
+            self.assertEqual("--scene" in command, provider == campaign.TARGET)
+
     def test_wrapper_cannot_hide_changed_lifecycle_or_baseline(self) -> None:
         manifest = campaign.HERE / "real_documents.json"
         track, _, _ = campaign.configuration(manifest, "invobook-simple-laravel12-repaired")
@@ -498,7 +511,7 @@ class CampaignTests(unittest.TestCase):
             self.assertTrue(campaign.stop_after_attempt("preflight", record))
 
     def test_archives_bind_all_provider_pdf_and_font_reports(self) -> None:
-        for family in ("ledger", "manufacturing", "invobook"):
+        for family in ("ledger", "manufacturing", "invobook", "manufacturing_multipage"):
             with self.subTest(family=family), tempfile.TemporaryDirectory(prefix="campaign-valid-") as temporary:
                 archive = SyntheticArchive(Path(temporary), family)
                 for entry in archive.plan["preflight"]:

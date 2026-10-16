@@ -51,6 +51,19 @@
       "legacy": "aureus-dompdf-3.1.6",
       "adapter": "benchmarks/adapters/aureus-dompdf/adapter.php",
       "correctness": {"page_count": 1, "text_contains": ["V04/MO/001", "Cutting", "Assembly"]}
+    },
+    "aureus-manufacturing-multipage-120": {
+      "family": "manufacturing_multipage",
+      "corpus": "real_documents/fixtures/manufacturing-multipage-120",
+      "input": "document.blade.html",
+      "input_sha256": "8b578de169214472523eda2f7abaf203699da8087d04df4c89f7d35a796057b3",
+      "assets": ["resources/DejaVuSans.ttf", "resources/DejaVuSans-Bold.ttf"],
+      "page_size": "47622x67351au",
+      "page_margins": "2721,2721,2721,2721au",
+      "legacy": "aureus-dompdf-3.1.6",
+      "adapter": "benchmarks/adapters/aureus-dompdf/adapter.php",
+      "input_provenance": "Explicit derivative of capture008: 120 deterministic component rows and two literal 1 / 1 labels replaced by Report. Same other HTML/CSS, three introductory Code128 bar sequences, original fonts and renderer options. No fresh application action/workflow or later-page barcode claim.",
+      "correctness": {"text_contains": ["V04/MO/001", "MP0001", "MP0120"]}
     }
   }
 }

@@ -1,0 +1,155 @@
+{
+  "schema": "pliego.real-document.manufacturing-multipage-corpus.v1",
+  "track": "aureus-manufacturing-multipage-120",
+  "input": "document.blade.html",
+  "expectedFacts": "synthetic-input.json",
+  "derivation": "derivation.json",
+  "source": {
+    "repository": "https://github.com/aureuserp/aureuserp",
+    "commit": "d7e0ad85ae8fdea91d1cb1895a81000c332e830c",
+    "originalCapture": "008",
+    "originalCorpusManifestSha256": "c58282ccb1ac1b15d5dbae801c6c94f4a66865890d346779499ab952e7b2a7df",
+    "applicationActionReexecuted": false
+  },
+  "legacy": {
+    "provider": "dompdf",
+    "version": "3.1.6",
+    "laravelWrapper": "barryvdh/laravel-dompdf",
+    "laravelWrapperVersion": "3.1.2",
+    "barcode": "milon/barcode",
+    "barcodeVersion": "v13.1",
+    "dompdfSourceReference": "6d4b4eb8500f7a786da8868ba463a71b725a4005",
+    "laravelWrapperSourceReference": "ee3b72b19ccdf57d0243116ecb2b90261344dedc",
+    "barcodeSourceReference": "ce84b0ba0d9c0f19f1ef058cd39187bd9468dfc8",
+    "originalLaravelDompdfConfigSha256": "4d22df6fb0728d4a4020c8fe435263cb2e2bb81c7a675ea4f30e2a78537df10b",
+    "dpi": 96,
+    "remoteEnabled": false,
+    "fontSubsetting": false
+  },
+  "request": {
+    "pageSize": "47622x67351au",
+    "pageMargins": "2721,2721,2721,2721au",
+    "authority": "request-only-v1",
+    "source": "A4 portrait; dompdf original UA margin 1.2cm; authored body margin 0; nearest Au once."
+  },
+  "fonts": [
+    {
+      "path": "resources/DejaVuSans.ttf",
+      "postscriptName": "DejaVuSans",
+      "weight": 400
+    },
+    {
+      "path": "resources/DejaVuSans-Bold.ttf",
+      "postscriptName": "DejaVuSans-Bold",
+      "weight": 700
+    }
+  ],
+  "qualification": {
+    "candidate": "pending actual candidate-specific render/oracle/visual checks",
+    "legacy": "pending actual render of this adapted input",
+    "benchmarkQualified": false,
+    "independentAdoption": false
+  },
+  "files": [
+    {
+      "path": ".gitattributes",
+      "bytes": 78,
+      "sha256": "234f5fbb6dcdd11c9ef379778b43e49a913ff25a7159e3c7cc07ddabab676833"
+    },
+    {
+      "path": "delivery-fonts.css",
+      "bytes": 383,
+      "sha256": "2cef6f47fa1a45d713936d474af9761d69adbf78e1a4a60497ae927b32cb6da2"
+    },
+    {
+      "path": "derivation.json",
+      "bytes": 1468,
+      "sha256": "2c1621400d50e6f5294a6d73c370b63a140dd76a97d973717fe8a3a849e4881f"
+    },
+    {
+      "path": "document.blade.html",
+      "bytes": 59667,
+      "sha256": "8b578de169214472523eda2f7abaf203699da8087d04df4c89f7d35a796057b3"
+    },
+    {
+      "path": "dompdf-original-ua.css",
+      "bytes": 7482,
+      "sha256": "a2ff4a84942f8a9fc7d80e34f6efe34e8d2cd7412b728130049db6ddb70df3c9"
+    },
+    {
+      "path": "licenses/Aureus-MIT.txt",
+      "bytes": 1077,
+      "sha256": "c6dca3b0db5b68fd5971277605cf8e50ba151ffba6abdd508d0c42c9cfade7da"
+    },
+    {
+      "path": "licenses/dompdf-LGPL.txt",
+      "bytes": 24352,
+      "sha256": "a90fe41057cac85869176942a0bca3da94a49e277ee5f8c5284be1aeaa59497e"
+    },
+    {
+      "path": "licenses/milon-barcode-LGPL.txt",
+      "bytes": 43636,
+      "sha256": "ae233d50413c1edc34785fffbb3058646aad3aebb5c16e4b5d7f478b3d41a49f"
+    },
+    {
+      "path": "resources/DejaVu-LICENSE.txt",
+      "bytes": 4862,
+      "sha256": "fc84e7cce6244e861666c5928c3891a25071dbbc3524848c6c56105fdcda4273"
+    },
+    {
+      "path": "resources/DejaVuSans-Bold.ttf",
+      "bytes": 705684,
+      "sha256": "e6476c1b80502924294eed40894c5b18e06c181444ca953e5334262df9c27724"
+    },
+    {
+      "path": "resources/DejaVuSans.ttf",
+      "bytes": 757076,
+      "sha256": "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954"
+    },
+    {
+      "path": "source/PrintMOAction.php",
+      "bytes": 1396,
+      "sha256": "b6040676d6d5764c45df5441aa539435aec9025ca212603940cbf28ca167bc11"
+    },
+    {
+      "path": "source/capture008-font-closed.html",
+      "bytes": 21637,
+      "sha256": "a08f2e7250be77df689e62768b5929bed7a41ed9d4ae1783a0e297fc709f2c3c"
+    },
+    {
+      "path": "source/capture008-synthetic-input.json",
+      "bytes": 1038,
+      "sha256": "6eb005d4762d7aa13ba01b0c1cd67501d7efe2f07cb51b6cd5821f5316e79b8d"
+    },
+    {
+      "path": "source/original-action-facts.json",
+      "bytes": 3550,
+      "sha256": "9cad0ff419eff8680cfb047acd2f51cdc8aeae1cff1ba609153657d522f36623"
+    },
+    {
+      "path": "source/original-capture008.html",
+      "bytes": 21254,
+      "sha256": "2cc2b3e25874fd11971d95b3d3799d56bc14d267de74c83ed356b6038975cc8e"
+    },
+    {
+      "path": "source/original-manifest.json",
+      "bytes": 5792,
+      "sha256": "c58282ccb1ac1b15d5dbae801c6c94f4a66865890d346779499ab952e7b2a7df"
+    },
+    {
+      "path": "source/original-workflow-facts.json",
+      "bytes": 1577,
+      "sha256": "fd31a0e76c7c4c4d033286f5a45f80238a209f848482e9f59fac07b5c921021d"
+    },
+    {
+      "path": "source/print-mo.blade.php",
+      "bytes": 9268,
+      "sha256": "9fab633118c300158fe43819ebff1996d7fef29ac6fc01fcc01b594dae815ed1"
+    },
+    {
+      "path": "synthetic-input.json",
+      "bytes": 14178,
+      "sha256": "2e06a8302d3d3fa4e543512f4aa54ce56652a5662d848fdcd38f33b2e73a530b"
+    }
+  ]
+}

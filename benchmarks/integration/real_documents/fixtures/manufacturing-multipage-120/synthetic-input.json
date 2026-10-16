@@ -1,0 +1,751 @@
+{
+  "schema": "aureus.manufacturing-multipage.synthetic.v1",
+  "quantity": "5.00",
+  "orderName": "V04/MO/001",
+  "product": "V04 Assembly",
+  "company": "Fixture Manufacturing",
+  "operator": "Fixture Operator",
+  "printedAt": "2026-03-31 11:30",
+  "operations": [
+    {
+      "name": "Cutting",
+      "workCenter": "V04 Cutting",
+      "seconds": 750,
+      "minutes": "12.5"
+    },
+    {
+      "name": "Assembly",
+      "workCenter": "V04 Assembly",
+      "seconds": 1080,
+      "minutes": "18.0"
+    }
+  ],
+  "components": [
+    {
+      "name": "MP0001",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0002",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0003",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0004",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0005",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0006",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0007",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0008",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0009",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0010",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0011",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0012",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0013",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0014",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0015",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0016",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0017",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0018",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0019",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0020",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0021",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0022",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0023",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0024",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0025",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0026",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0027",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0028",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0029",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0030",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0031",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0032",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0033",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0034",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0035",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0036",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0037",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0038",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0039",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0040",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0041",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0042",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0043",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0044",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0045",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0046",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0047",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0048",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0049",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0050",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0051",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0052",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0053",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0054",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0055",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0056",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0057",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0058",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0059",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0060",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0061",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0062",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0063",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0064",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0065",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0066",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0067",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0068",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0069",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0070",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0071",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0072",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0073",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0074",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0075",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0076",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0077",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0078",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0079",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0080",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0081",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0082",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0083",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0084",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0085",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0086",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0087",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0088",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0089",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0090",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0091",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0092",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0093",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0094",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0095",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0096",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0097",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0098",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0099",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0100",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0101",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0102",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0103",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0104",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0105",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0106",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0107",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0108",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0109",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0110",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0111",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0112",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0113",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0114",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0115",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0116",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0117",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    },
+    {
+      "name": "MP0118",
+      "perUnit": "2",
+      "required": "10.00",
+      "consumed": "10.00"
+    },
+    {
+      "name": "MP0119",
+      "perUnit": "1",
+      "required": "5.00",
+      "consumed": "5.00"
+    },
+    {
+      "name": "MP0120",
+      "perUnit": "0.5",
+      "required": "2.50",
+      "consumed": "2.50"
+    }
+  ],
+  "pageRange": {
+    "minimum": 2,
+    "maximum": 12
+  },
+  "pageLabel": "Report",
+  "boundary": "Derived frozen HTML, not a newly executed Aureus action/workflow. Original three barcodes stay on the first page; no later-page barcode coverage or cross-provider page-count equality."
+}
