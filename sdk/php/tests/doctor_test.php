@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Pliego\Php\Doctor;
+use Pliego\Php\Exception\TransportException;
 
 require dirname(__DIR__).'/vendor/autoload.php';
 
@@ -13,14 +14,14 @@ function doctorExpect(bool $condition, string $message): void
     }
 }
 
-function doctorFailure(Doctor $doctor, string $root, string $message): void
+function doctorFailure(Doctor $doctor, string $root, string $message): RuntimeException
 {
     try {
         $doctor->run($root);
     } catch (RuntimeException $error) {
         doctorExpect(str_contains($error->getMessage(), $message), "actionable failure contains {$message}");
 
-        return;
+        return $error;
     }
 
     throw new RuntimeException("expected doctor failure: {$message}");
@@ -67,9 +68,34 @@ try {
     );
 
     putenv('PLIEGO_API2_RENDER_FAKE_MODE=failed');
-    doctorFailure($doctor, $root, 'offline smoke failed');
+    $renderFailure = doctorFailure($doctor, $root, 'offline smoke failed');
+    doctorExpect(!str_contains($renderFailure->getMessage(), 'SSL_CERT_FILE'), 'ordinary render failure has no CA hint');
     putenv('PLIEGO_API2_RENDER_FAKE_MODE=tamper-pdf');
     doctorFailure($doctor, $root, 'does not match retained bytes');
+
+    putenv('PLIEGO_API2_RENDER_FAKE_MODE=missing-ca');
+    $caFailure = doctorFailure($doctor, $root, 'SSL_CERT_FILE');
+    $caTransport = $caFailure->getPrevious();
+    doctorExpect($caTransport instanceof TransportException, 'CA hint preserves the transport exception');
+    doctorExpect($caTransport->exitCode === 1, 'CA startup failure retains its actual exit code');
+    doctorExpect($caTransport->stdout === '', 'CA startup failure retains its raw stdout');
+    doctorExpect(
+        $caTransport->stderr === "thread 'ResourceManager' panicked at components/net/connector.rs:430:27:\n"
+            .'Could not initialize platform certificate verifier: General("No CA certificates were loaded from the system")'."\n",
+        'CA startup failure retains its complete raw stderr',
+    );
+    doctorExpect(
+        $caTransport->getMessage() === 'Pliego returned an unsupported API 2 exit/stderr combination',
+        'CA hint does not relax strict API 2 framing',
+    );
+    doctorExpect(!str_contains($caFailure->getMessage(), 'connector.rs'), 'doctor hint does not print the raw panic');
+
+    foreach (['missing-ca-near-match', 'unrelated-startup-stderr'] as $mode) {
+        putenv('PLIEGO_API2_RENDER_FAKE_MODE='.$mode);
+        $unrelatedFailure = doctorFailure($doctor, $root, 'offline smoke failed');
+        doctorExpect(!str_contains($unrelatedFailure->getMessage(), 'SSL_CERT_FILE'), 'unrecognized stderr has no CA hint');
+        doctorExpect($unrelatedFailure->getPrevious() instanceof TransportException, 'unrecognized stderr remains a transport failure');
+    }
     putenv('PLIEGO_API2_RENDER_FAKE_MODE');
 
     putenv('PLIEGO_API2_PROBE_FAKE_MODE=empty');

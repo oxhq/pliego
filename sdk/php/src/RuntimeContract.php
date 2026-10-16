@@ -20,6 +20,9 @@ final readonly class RuntimeContract
      */
     private const DEFAULT_PROBE_TIMEOUT_SECONDS = 180;
 
+    /** Each probe output stream has an inclusive 1 MiB capture limit. */
+    private const PROBE_OUTPUT_MAX_BYTES = 1_048_576;
+
     /** Keep child diagnostics useful without reflecting raw or unbounded bytes. */
     private const STDERR_DIAGNOSTIC_MAX_BYTES = 256;
 
@@ -63,6 +66,8 @@ final readonly class RuntimeContract
     private function __construct(private array $document) {}
 
     /**
+     * Each stdout and stderr capture is limited to 1 MiB.
+     *
      * @param non-empty-list<string> $command
      */
     public static function probe(
@@ -81,6 +86,8 @@ final readonly class RuntimeContract
 
     public static function fromProbeResult(int $exitCode, string $stdout, string $stderr): self
     {
+        self::assertProbeOutputSize('stdout', strlen($stdout));
+        self::assertProbeOutputSize('stderr', strlen($stderr));
         if ($exitCode !== 0) {
             throw new UnexpectedValueException(
                 "Pliego contract probe must exit 0; received exit {$exitCode}; "
@@ -567,46 +574,73 @@ final readonly class RuntimeContract
         }
 
         $pipes = [];
-        $process = @proc_open(
-            $arguments,
-            [0 => ['pipe', 'r'], 1 => $stdoutFile, 2 => $stderrFile],
-            $pipes,
-        );
-        if (!is_resource($process)) {
+        $process = null;
+        try {
+            $process = @proc_open(
+                $arguments,
+                [0 => ['pipe', 'r'], 1 => $stdoutFile, 2 => $stderrFile],
+                $pipes,
+            );
+            if (!is_resource($process)) {
+                throw new RuntimeException('cannot start the Pliego contract-probe process');
+            }
+            fclose($pipes[0]);
+            unset($pipes[0]);
+
+            $deadline = hrtime(true) + ($timeoutSeconds * 1_000_000_000);
+            $status = proc_get_status($process);
+            while ($status['running']) {
+                foreach (['stdout' => $stdoutFile, 'stderr' => $stderrFile] as $name => $stream) {
+                    $metadata = fstat($stream);
+                    if ($metadata === false) {
+                        throw new RuntimeException("cannot inspect Pliego contract-probe {$name} stream");
+                    }
+                    self::assertProbeOutputSize($name, $metadata['size']);
+                }
+                if (hrtime(true) >= $deadline) {
+                    throw new RuntimeException(
+                        "Pliego --contract-probe exceeded {$timeoutSeconds} seconds",
+                    );
+                }
+                usleep(10_000);
+                $status = proc_get_status($process);
+            }
+            $exitCode = $status['exitcode'];
+            $closedExitCode = proc_close($process);
+            $process = null;
+            if ($exitCode < 0) {
+                $exitCode = $closedExitCode;
+            }
+
+            rewind($stdoutFile);
+            rewind($stderrFile);
+            $stdout = stream_get_contents($stdoutFile, self::PROBE_OUTPUT_MAX_BYTES + 1);
+            $stderr = stream_get_contents($stderrFile, self::PROBE_OUTPUT_MAX_BYTES + 1);
+
+            return [$exitCode, $stdout === false ? '' : $stdout, $stderr === false ? '' : $stderr];
+        } finally {
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            if (is_resource($process)) {
+                if (proc_get_status($process)['running']) {
+                    proc_terminate($process, 9);
+                }
+                proc_close($process);
+            }
             fclose($stdoutFile);
             fclose($stderrFile);
-            throw new RuntimeException('cannot start the Pliego contract-probe process');
         }
-        fclose($pipes[0]);
+    }
 
-        $deadline = hrtime(true) + ($timeoutSeconds * 1_000_000_000);
-        $status = proc_get_status($process);
-        while ($status['running']) {
-            if (hrtime(true) >= $deadline) {
-                proc_terminate($process, 9);
-                proc_close($process);
-                fclose($stdoutFile);
-                fclose($stderrFile);
-                throw new RuntimeException(
-                    "Pliego --contract-probe exceeded {$timeoutSeconds} seconds",
-                );
-            }
-            usleep(10_000);
-            $status = proc_get_status($process);
+    private static function assertProbeOutputSize(string $stream, int $bytes): void
+    {
+        if ($bytes > self::PROBE_OUTPUT_MAX_BYTES) {
+            throw new UnexpectedValueException(
+                "Pliego --contract-probe {$stream} exceeded ".self::PROBE_OUTPUT_MAX_BYTES.' bytes',
+            );
         }
-        $exitCode = $status['exitcode'];
-        $closedExitCode = proc_close($process);
-        if ($exitCode < 0) {
-            $exitCode = $closedExitCode;
-        }
-
-        rewind($stdoutFile);
-        rewind($stderrFile);
-        $stdout = stream_get_contents($stdoutFile);
-        $stderr = stream_get_contents($stderrFile);
-        fclose($stdoutFile);
-        fclose($stderrFile);
-
-        return [$exitCode, $stdout === false ? '' : $stdout, $stderr === false ? '' : $stderr];
     }
 }

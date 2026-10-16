@@ -55,10 +55,15 @@ try {
     }
 
     putenv('PLIEGO_API2_RENDER_FAKE_MODE=success');
+    $streamsBeforeSuccess = count(get_resources('stream'));
     $result = $engine->render(
         '<!doctype html><link rel="stylesheet" href="assets/app.css"><p>invoice</p>',
         new RenderOptions(locale: 'es-MX', timezone: 'PST8PDT'),
         [new InputAsset('assets/app.css', $asset, 'text/css;charset=utf-8')],
+    );
+    api2RenderExpect(
+        count(get_resources('stream')) === $streamsBeforeSuccess,
+        'a successful render closes its process transport streams',
     );
     api2RenderExpect(str_starts_with($result->bytes(), '%PDF-'), 'API 2 PDF bytes are readable');
     api2RenderExpect($result->metadata['status'] === 'success', 'API 2 success is retained');
@@ -261,12 +266,61 @@ try {
         );
     }
 
+    $outputEngine = new DocumentEngine(
+        [PHP_BINARY, __DIR__.'/fake_api2.php'],
+        $root.DIRECTORY_SEPARATOR.'output-limit-work',
+        timeoutSeconds: 1,
+    );
+    $outputEngine->contract();
+    foreach (['stdout' => 16_777_216, 'stderr' => 1_048_576] as $stream => $maximum) {
+        foreach (['overflow', 'overflow-stall'] as $suffix) {
+            $mode = "{$stream}-{$suffix}";
+            putenv("PLIEGO_API2_RENDER_FAKE_MODE={$mode}");
+            $streamsBeforeOverflow = count(get_resources('stream'));
+            $overflowStartedAt = hrtime(true);
+            try {
+                $outputEngine->render(
+                    "<!doctype html><p>{$mode}</p>",
+                    new RenderOptions(hostWallMilliseconds: 500),
+                );
+                throw new RuntimeException("expected transport overflow for {$mode}");
+            } catch (TransportException $error) {
+                api2RenderExpect(
+                    $error->getMessage() === 'Pliego render-api2 exceeded the SDK output transport limit',
+                    "{$mode} reports overflow before the deadline or result validation",
+                );
+                api2RenderExpect(
+                    strlen($error->{$stream}) === $maximum,
+                    "{$mode} retains the bounded output buffer",
+                );
+                $otherStream = $stream === 'stdout' ? 'stderr' : 'stdout';
+                api2RenderExpect($error->{$otherStream} === '', "{$mode} preserves the other stream");
+                api2RenderExpect(api2RenderStatus($error->jobPath) === 'failure', "{$mode} is marked failed");
+                api2RenderExpect(
+                    !is_dir($error->runtimeJobPath.DIRECTORY_SEPARATOR.'delivery'),
+                    "{$mode} exposes no delivery",
+                );
+                if ($suffix === 'overflow-stall') {
+                    api2RenderExpect(
+                        hrtime(true) - $overflowStartedAt < 3_000_000_000,
+                        "{$mode} terminates and reaps the child before its five-second stall ends",
+                    );
+                }
+            }
+            api2RenderExpect(
+                count(get_resources('stream')) === $streamsBeforeOverflow,
+                "{$mode} closes its process transport streams",
+            );
+        }
+    }
+
     $timeoutEngine = new DocumentEngine(
         [PHP_BINARY, __DIR__.'/fake_api2.php'],
         $root.DIRECTORY_SEPARATOR.'timeout-work',
         timeoutSeconds: 1,
     );
     putenv('PLIEGO_API2_RENDER_FAKE_MODE=timeout');
+    $streamsBeforeTimeout = count(get_resources('stream'));
     $started = hrtime(true);
     try {
         $timeoutEngine->render(
@@ -279,6 +333,10 @@ try {
         api2RenderExpect(api2RenderStatus($error->jobPath) === 'failure', 'timeout is retained as failure');
         api2RenderExpect((hrtime(true) - $started) / 1_000_000_000 < 3, 'timeout is wall-clock bounded');
     }
+    api2RenderExpect(
+        count(get_resources('stream')) === $streamsBeforeTimeout,
+        'a render deadline closes its process transport streams',
+    );
 } finally {
     putenv('PLIEGO_API2_RENDER_FAKE_MODE');
     putenv('PLIEGO_API2_PROBE_FAKE_MODE');

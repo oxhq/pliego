@@ -88,6 +88,23 @@ if (($argv[1] ?? null) !== 'render-api2' || count($argv) !== 2) {
 }
 
 $mode = getenv('PLIEGO_API2_RENDER_FAKE_MODE') ?: 'success';
+if (in_array($mode, [
+    'stdout-overflow',
+    'stderr-overflow',
+    'stdout-overflow-stall',
+    'stderr-overflow-stall',
+], true)) {
+    $isStdout = str_starts_with($mode, 'stdout-');
+    $stream = $isStdout ? STDOUT : STDERR;
+    $bytes = str_repeat('x', ($isStdout ? 16_777_216 : 1_048_576) + 1);
+    if (fwrite($stream, $bytes) !== strlen($bytes) || !fflush($stream)) {
+        exit(75);
+    }
+    if (str_ends_with($mode, '-stall')) {
+        sleep(5);
+    }
+    exit(0);
+}
 if ($mode === 'timeout') {
     sleep(3);
 }
@@ -103,6 +120,22 @@ if ($mode === 'exit74') {
 if ($mode === 'malformed-exit74') {
     fwrite(STDERR, 'transport diagnostic without newline');
     exit(74);
+}
+if ($mode === 'missing-ca') {
+    fwrite(
+        STDERR,
+        "thread 'ResourceManager' panicked at components/net/connector.rs:430:27:\n"
+            .'Could not initialize platform certificate verifier: General("No CA certificates were loaded from the system")'."\n",
+    );
+    exit(1);
+}
+if ($mode === 'missing-ca-near-match') {
+    fwrite(STDERR, "No CA certificates were loaded from the system\n");
+    exit(1);
+}
+if ($mode === 'unrelated-startup-stderr') {
+    fwrite(STDERR, "capture preparation failed closed [MultipleFullyActivePipelines]\n");
+    exit(1);
 }
 
 $root = getcwd();

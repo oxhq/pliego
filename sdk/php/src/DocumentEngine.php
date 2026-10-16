@@ -454,68 +454,101 @@ final class DocumentEngine
             }
             throw new TransportException('cannot create API 2 process transport streams');
         }
-        $this->writeStream($stdin, $request);
-        rewind($stdin);
-
         $pipes = [];
-        $process = @proc_open(
-            [...$this->command, 'render-api2'],
-            [0 => $stdin, 1 => $stdout, 2 => $stderr],
-            $pipes,
-            $runtimeRoot,
-        );
-        fclose($stdin);
-        if (!is_resource($process)) {
-            fclose($stdout);
-            fclose($stderr);
-            throw new TransportException('cannot start the Pliego render-api2 process');
-        }
-
-        $deadline = hrtime(true) + ($this->timeoutSeconds * 1_000_000_000);
-        $timedOut = false;
-        $status = proc_get_status($process);
-        while ($status['running']) {
-            if (hrtime(true) >= $deadline) {
-                $timedOut = true;
-                proc_terminate($process, 9);
-                break;
+        $process = null;
+        try {
+            $this->writeStream($stdin, $request);
+            if (!rewind($stdin)) {
+                throw new TransportException('cannot rewind the API 2 request transport');
             }
-            usleep(10_000);
+            $process = @proc_open(
+                [...$this->command, 'render-api2'],
+                [0 => $stdin, 1 => $stdout, 2 => $stderr],
+                $pipes,
+                $runtimeRoot,
+            );
+            fclose($stdin);
+            $stdin = null;
+            if (!is_resource($process)) {
+                throw new TransportException('cannot start the Pliego render-api2 process');
+            }
+
+            $deadline = hrtime(true) + ($this->timeoutSeconds * 1_000_000_000);
+            $timedOut = false;
+            $stdoutOverflow = false;
+            $stderrOverflow = false;
             $status = proc_get_status($process);
-        }
-        $exitCode = $status['exitcode'];
-        $closedExitCode = proc_close($process);
-        if ($exitCode < 0) {
-            $exitCode = $closedExitCode;
-        }
+            while ($status['running']) {
+                $stdoutOverflow = $this->streamSize($stdout) > self::RESULT_MAX_BYTES;
+                $stderrOverflow = $this->streamSize($stderr) > self::STDERR_MAX_BYTES;
+                if ($stdoutOverflow || $stderrOverflow) {
+                    proc_terminate($process, 9);
+                    break;
+                }
+                if (hrtime(true) >= $deadline) {
+                    $timedOut = true;
+                    proc_terminate($process, 9);
+                    break;
+                }
+                usleep(10_000);
+                $status = proc_get_status($process);
+            }
+            $exitCode = $status['exitcode'];
+            $closedExitCode = proc_close($process);
+            $process = null;
+            if ($exitCode < 0) {
+                $exitCode = $closedExitCode;
+            }
 
-        [$stdoutBytes, $stdoutOverflow] = $this->readBoundedStream($stdout, self::RESULT_MAX_BYTES);
-        [$stderrBytes, $stderrOverflow] = $this->readBoundedStream($stderr, self::STDERR_MAX_BYTES);
-        fclose($stdout);
-        fclose($stderr);
+            [$stdoutBytes, $finalStdoutOverflow] = $this->readBoundedStream($stdout, self::RESULT_MAX_BYTES);
+            [$stderrBytes, $finalStderrOverflow] = $this->readBoundedStream($stderr, self::STDERR_MAX_BYTES);
 
-        return [
-            'exit_code' => $exitCode,
-            'stdout' => $stdoutBytes,
-            'stderr' => $stderrBytes,
-            'timed_out' => $timedOut,
-            'stdout_overflow' => $stdoutOverflow,
-            'stderr_overflow' => $stderrOverflow,
-        ];
+            return [
+                'exit_code' => $exitCode,
+                'stdout' => $stdoutBytes,
+                'stderr' => $stderrBytes,
+                'timed_out' => $timedOut,
+                'stdout_overflow' => $stdoutOverflow || $finalStdoutOverflow,
+                'stderr_overflow' => $stderrOverflow || $finalStderrOverflow,
+            ];
+        } finally {
+            if (is_resource($process)) {
+                if (proc_get_status($process)['running']) {
+                    proc_terminate($process, 9);
+                }
+                proc_close($process);
+            }
+            foreach ([$stdin, $stdout, $stderr] as $stream) {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+        }
     }
 
     /** @return array{string, bool} */
     private function readBoundedStream(mixed $stream, int $maximum): array
     {
-        $stats = fstat($stream);
-        $size = is_array($stats) && is_int($stats['size'] ?? null) ? $stats['size'] : 0;
-        rewind($stream);
+        $size = $this->streamSize($stream);
+        if (!rewind($stream)) {
+            throw new TransportException('cannot rewind API 2 process transport stream');
+        }
         $bytes = stream_get_contents($stream, $maximum + 1);
         if (!is_string($bytes)) {
             throw new TransportException('cannot read API 2 process transport stream');
         }
 
         return [substr($bytes, 0, $maximum), $size > $maximum || strlen($bytes) > $maximum];
+    }
+
+    private function streamSize(mixed $stream): int
+    {
+        $stats = fstat($stream);
+        if (!is_array($stats) || !is_int($stats['size'] ?? null)) {
+            throw new TransportException('cannot inspect API 2 process transport stream');
+        }
+
+        return $stats['size'];
     }
 
     private function writeStream(mixed $stream, string $bytes): void

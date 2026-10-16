@@ -14,6 +14,30 @@ $mode = getenv('PLIEGO_DOCTOR_FAKE_MODE');
 
 if (($argv[1] ?? null) === '--contract-probe') {
     $api2Mode = getenv('PLIEGO_API2_FAKE_MODE') ?: 'empty';
+    if (in_array($api2Mode, [
+        'stdout-at-limit',
+        'stdout-over-limit',
+        'stderr-at-limit',
+        'stderr-over-limit',
+        'stdout-over-limit-stall',
+        'stderr-over-limit-stall',
+    ], true)) {
+        $isStdout = str_starts_with($api2Mode, 'stdout-');
+        $atLimit = str_ends_with($api2Mode, '-at-limit');
+        $bytes = str_repeat('x', 1_048_576 + ($atLimit ? 0 : 1));
+        if ($isStdout && $atLimit) {
+            $bytes[strlen($bytes) - 1] = "\n";
+        }
+        $stream = $isStdout ? STDOUT : STDERR;
+        fwrite($stream, $bytes);
+        fflush($stream);
+        if (str_ends_with($api2Mode, '-stall')) {
+            sleep(5);
+        }
+        if ($isStdout || !$atLimit) {
+            exit(0);
+        }
+    }
     if ($api2Mode === 'slow-probe') {
         usleep(1_100_000);
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pliego\Php;
 
+use Pliego\Php\Exception\TransportException;
 use RuntimeException;
 use Throwable;
 
@@ -84,8 +85,19 @@ final readonly class Doctor
                 ],
             );
         } catch (Throwable $error) {
+            $message = "Pliego API 2 offline smoke failed: {$error->getMessage()}";
+            if (
+                $error instanceof TransportException
+                && str_contains(
+                    $error->stderr,
+                    'Could not initialize platform certificate verifier: General("No CA certificates were loaded from the system")',
+                )
+            ) {
+                $message .= ' Native startup reported no CA certificates. Install the system CA certificate bundle'
+                    .' or set SSL_CERT_FILE to a readable PEM CA bundle.';
+            }
             throw new RuntimeException(
-                "Pliego API 2 offline smoke failed: {$error->getMessage()}",
+                $message,
                 previous: $error,
             );
         } finally {

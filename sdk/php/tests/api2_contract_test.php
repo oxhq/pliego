@@ -114,6 +114,7 @@ api2Expect(
     !$slowFoundation->api2Available(),
     'the bounded probe budget permits exact executable identity work',
 );
+$streamsBeforeTimeout = count(get_resources('stream'));
 try {
     RuntimeContract::probe($command, timeoutSeconds: 1);
     throw new RuntimeException('expected the explicit probe deadline');
@@ -123,9 +124,64 @@ try {
         'an explicit probe deadline remains bounded and actionable',
     );
 }
+api2Expect(
+    count(get_resources('stream')) === $streamsBeforeTimeout,
+    'a probe deadline closes its temporary streams and child input pipe',
+);
+
+foreach (['stdout', 'stderr'] as $stream) {
+    foreach (['over-limit', 'over-limit-stall'] as $suffix) {
+        $mode = "{$stream}-{$suffix}";
+        putenv("PLIEGO_API2_FAKE_MODE={$mode}");
+        $streamsBeforeOverflow = count(get_resources('stream'));
+        $overflowStartedAt = hrtime(true);
+        api2RejectedWith(
+            fn () => RuntimeContract::probe($command, timeoutSeconds: 1),
+            "Pliego --contract-probe {$stream} exceeded 1048576 bytes",
+            "{$mode} is rejected before framing or the probe deadline",
+        );
+        api2Expect(
+            count(get_resources('stream')) === $streamsBeforeOverflow,
+            "{$mode} closes its temporary streams and child input pipe",
+        );
+        if ($suffix === 'over-limit-stall') {
+            api2Expect(
+                hrtime(true) - $overflowStartedAt < 3_000_000_000,
+                "{$mode} terminates and reaps the child before its five-second stall ends",
+            );
+        }
+    }
+    api2RejectedWith(
+        fn () => RuntimeContract::fromProbeResult(
+            0,
+            $stream === 'stdout' ? str_repeat('x', 1_048_577) : "{}\n",
+            $stream === 'stderr' ? str_repeat('x', 1_048_577) : '',
+        ),
+        "Pliego --contract-probe {$stream} exceeded 1048576 bytes",
+        "direct {$stream} result decoding preserves the capture limit",
+    );
+}
+
+putenv('PLIEGO_API2_FAKE_MODE=stdout-at-limit');
+api2RejectedWith(
+    fn () => RuntimeContract::probe($command),
+    'Pliego contract probe returned invalid JSON',
+    'the inclusive stdout limit reaches strict JSON validation',
+);
+putenv('PLIEGO_API2_FAKE_MODE=stderr-at-limit');
+api2RejectedWith(
+    fn () => RuntimeContract::probe($command),
+    '1048576 bytes total; preview truncated to 256 bytes',
+    'the inclusive stderr limit retains the bounded diagnostic preview',
+);
 
 putenv('PLIEGO_API2_FAKE_MODE=available');
+$streamsBeforeSuccess = count(get_resources('stream'));
 $available = RuntimeContract::probe($command);
+api2Expect(
+    count(get_resources('stream')) === $streamsBeforeSuccess,
+    'a successful probe closes its temporary streams and child input pipe',
+);
 api2Expect($available->api2Available(), 'one complete tuple makes API 2 negotiable');
 $selection = $available->select(api2Protocol());
 api2Expect($selection !== null, 'the exact whole API 2 tuple is selected');
