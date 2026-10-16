@@ -243,5 +243,14 @@ and preserve its existing `RenderResult` and exception behavior. New integration
 and framework bindings should use `DocumentEngine`; API 1 is
 not the default.
 
+The development candidate limits compatibility-process captures to 16 MiB stdout
+and 1 MiB stderr, inclusive. Oversized output fails with the existing
+`EngineRenderException` and `PLIEGO_PROCESS_FAILED` code before parsing a result.
+Noisy output within those limits retains the API 1 last-JSON-result behavior.
+The SDK closes its direct child and capture streams; these limits are not a hard
+disk quota or a process-tree containment guarantee. Files already written by an
+API 1 process remain retained evidence. `composer test:cli-output` checks these
+cases with fake processes and a 64 MiB PHP parser budget.
+
 See the project [support profile](https://github.com/oxhq/pliego/blob/main/docs/pliego/support-profile.md)
 for the current rendering and resource boundaries.

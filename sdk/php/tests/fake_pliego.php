@@ -177,6 +177,14 @@ if (str_contains($html, 'SLOW_RENDER')) {
     fflush(STDERR);
     sleep(5);
 }
+foreach (['STDOUT' => [STDOUT, 16_777_216], 'STDERR' => [STDERR, 1_048_576]] as $name => [$stream, $maximum]) {
+    if (str_contains($html, "CLI_{$name}_OVERFLOW_STALL")) {
+        fwrite($stream, str_repeat('x', $maximum + 1));
+        fflush($stream);
+        sleep(5);
+        exit(0);
+    }
+}
 
 mkdir($artifacts, 0700, true);
 if (str_contains($html, 'PARTIAL_CAPTURE')) {
@@ -244,4 +252,15 @@ if (str_contains($html, 'INVALID_ENGINE_TIMING_CONTRACT')) {
 } elseif (!str_contains($html, 'NO_ENGINE_TIMINGS')) {
     $summary['engine_timings'] = $engineTiming((hrtime(true) - $engineStartedAt) / 1_000_000);
 }
-fwrite(STDOUT, json_encode($summary)."\n");
+$summaryFrame = json_encode($summary)."\n";
+if (str_contains($html, 'CLI_STDOUT_OVERFLOW')) {
+    fwrite(STDOUT, str_repeat('x', 16_777_217)."\n");
+} elseif (str_contains($html, 'CLI_STDOUT_AT_LIMIT')) {
+    fwrite(STDOUT, str_repeat('x', 16_777_216 - strlen($summaryFrame) - 1)."\n");
+} elseif (str_contains($html, 'CLI_MANY_NOISE_LINES')) {
+    fwrite(STDOUT, str_repeat("x\n", 2_000_000));
+}
+if (str_contains($html, 'CLI_STDERR_OVERFLOW')) {
+    fwrite(STDERR, str_repeat('x', 1_048_577));
+}
+fwrite(STDOUT, $summaryFrame);

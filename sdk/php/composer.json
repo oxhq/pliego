@@ -19,6 +19,7 @@
         "test:windows-job-root": "@php tests/windows_private_job_test.php",
         "test:doctor": "@php tests/doctor_test.php",
         "test:timings": "@php tests/bridge_timings_test.php",
+        "test:cli-output": "@php tests/cli_output_bounds_test.php",
         "test:preview": [
             "@php tests/preview_identity_test.php --transport",
             "@php tests/preview_resolution_test.php",
@@ -32,6 +33,7 @@
             "@test:windows-job-root",
             "@test:timings",
             "@php tests/self_test.php",
+            "@test:cli-output",
             "@php tests/timeout_test.php",
             "@php tests/retention_test.php",
             "@php tests/doctor_test.php",

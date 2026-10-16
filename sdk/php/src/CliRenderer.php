@@ -20,6 +20,8 @@ use RuntimeException;
 final class CliRenderer
 {
     private const BRIDGE_TIMINGS_FILE = '.pliego-bridge-timings.json';
+    private const STDOUT_MAX_BYTES = 16_777_216;
+    private const STDERR_MAX_BYTES = 1_048_576;
 
     /** @var non-empty-list<string> */
     private readonly array $command;
@@ -157,32 +159,102 @@ final class CliRenderer
         }
 
         $pipes = [];
-        $launchStartedAt = hrtime(true);
-        $process = proc_open(
-            $arguments,
-            [
-                0 => ['pipe', 'r'],
-                1 => $stdoutFile,
-                2 => $stderrFile,
-            ],
-            $pipes,
-            $inputBundle,
-        );
-        $phaseNanoseconds['process_launch'] = hrtime(true) - $launchStartedAt;
-        if (!is_resource($process)) {
-            foreach ($pipes as $pipe) {
-                if (is_resource($pipe)) {
-                    fclose($pipe);
-                }
+        $process = null;
+        try {
+            $launchStartedAt = hrtime(true);
+            $process = proc_open(
+                $arguments,
+                [
+                    0 => ['pipe', 'r'],
+                    1 => $stdoutFile,
+                    2 => $stderrFile,
+                ],
+                $pipes,
+                $inputBundle,
+            );
+            $phaseNanoseconds['process_launch'] = hrtime(true) - $launchStartedAt;
+            if (!is_resource($process)) {
+                throw new RuntimeException('cannot start the Pliego process');
             }
-            fclose($stdoutFile);
-            fclose($stderrFile);
+
+            $ioStartedAt = hrtime(true);
+            fclose($pipes[0]);
+            unset($pipes[0]);
+            $phaseNanoseconds['stdin_stdout'] += hrtime(true) - $ioStartedAt;
+            $waitStartedAt = hrtime(true);
+            $deadline = hrtime(true) + ($this->timeoutSeconds * 1_000_000_000);
+            $timedOut = false;
+            $stdoutOverflow = false;
+            $stderrOverflow = false;
+            $status = proc_get_status($process);
+            while ($status['running']) {
+                $stdoutOverflow = $this->streamSize($stdoutFile) > self::STDOUT_MAX_BYTES;
+                $stderrOverflow = $this->streamSize($stderrFile) > self::STDERR_MAX_BYTES;
+                if ($stdoutOverflow || $stderrOverflow) {
+                    proc_terminate($process, 9);
+                    break;
+                }
+                if (hrtime(true) >= $deadline) {
+                    $timedOut = true;
+                    proc_terminate($process, 9);
+                    break;
+                }
+                usleep(10_000);
+                $status = proc_get_status($process);
+            }
+            $exitCode = $status['exitcode'];
+            $closedExitCode = proc_close($process);
+            $process = null;
+            if ($exitCode < 0) {
+                $exitCode = $closedExitCode;
+            }
+            $phaseNanoseconds['native_wait'] = hrtime(true) - $waitStartedAt;
+            $ioStartedAt = hrtime(true);
+            [$stdout, $finalStdoutOverflow] = $this->readBoundedStream($stdoutFile, self::STDOUT_MAX_BYTES);
+            [$stderr, $finalStderrOverflow] = $this->readBoundedStream($stderrFile, self::STDERR_MAX_BYTES);
+            $stdoutOverflow = $stdoutOverflow || $finalStdoutOverflow;
+            $stderrOverflow = $stderrOverflow || $finalStderrOverflow;
+            $phaseNanoseconds['stdin_stdout'] += hrtime(true) - $ioStartedAt;
+        } catch (RuntimeException $error) {
             throw $this->failure(
                 EngineRenderException::class,
                 'PLIEGO_PROCESS_FAILED',
                 -1,
                 '',
-                'cannot start the Pliego process',
+                $error->getMessage(),
+                $inputBundle,
+                $artifacts,
+                $jobPath,
+                $context,
+                $runtimeResolutionNanoseconds,
+                $phaseNanoseconds,
+                [],
+            );
+        } finally {
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            if (is_resource($process)) {
+                if (proc_get_status($process)['running']) {
+                    proc_terminate($process, 9);
+                }
+                proc_close($process);
+            }
+            fclose($stdoutFile);
+            fclose($stderrFile);
+        }
+
+        if ($stdoutOverflow || $stderrOverflow) {
+            $stream = $stdoutOverflow ? 'stdout' : 'stderr';
+            $maximum = $stdoutOverflow ? self::STDOUT_MAX_BYTES : self::STDERR_MAX_BYTES;
+            throw $this->failure(
+                EngineRenderException::class,
+                'PLIEGO_PROCESS_FAILED',
+                $exitCode,
+                $stderr,
+                "Pliego render {$stream} exceeded the SDK output transport limit of {$maximum} bytes",
                 $inputBundle,
                 $artifacts,
                 $jobPath,
@@ -192,37 +264,6 @@ final class CliRenderer
                 [],
             );
         }
-
-        $ioStartedAt = hrtime(true);
-        fclose($pipes[0]);
-        $phaseNanoseconds['stdin_stdout'] += hrtime(true) - $ioStartedAt;
-        $waitStartedAt = hrtime(true);
-        $deadline = hrtime(true) + ($this->timeoutSeconds * 1_000_000_000);
-        $timedOut = false;
-        $status = proc_get_status($process);
-        while ($status['running']) {
-            if (hrtime(true) >= $deadline) {
-                $timedOut = true;
-                proc_terminate($process, 9);
-                break;
-            }
-            usleep(10_000);
-            $status = proc_get_status($process);
-        }
-        $exitCode = $status['exitcode'];
-        $closedExitCode = proc_close($process);
-        if ($exitCode < 0) {
-            $exitCode = $closedExitCode;
-        }
-        $phaseNanoseconds['native_wait'] = hrtime(true) - $waitStartedAt;
-        $ioStartedAt = hrtime(true);
-        rewind($stdoutFile);
-        rewind($stderrFile);
-        $stdout = stream_get_contents($stdoutFile);
-        $stderr = stream_get_contents($stderrFile);
-        fclose($stdoutFile);
-        fclose($stderrFile);
-        $phaseNanoseconds['stdin_stdout'] += hrtime(true) - $ioStartedAt;
 
         $parseStartedAt = hrtime(true);
         $metadata = $this->lastJsonObject($stdout === false ? '' : $stdout);
@@ -659,10 +700,22 @@ final class CliRenderer
      */
     private function lastJsonObject(string $stdout): array
     {
-        $lines = array_reverse(preg_split('/\R/', trim($stdout)) ?: []);
-        foreach ($lines as $line) {
+        $stdout = trim($stdout);
+        $end = strlen($stdout);
+        for ($cursor = $end - 1; $cursor >= -1; $cursor--) {
+            // Match the old non-UTF /\R/ byte separators. Adjacent CR/LF
+            // produces an empty segment, which cannot be a JSON array.
+            if ($cursor >= 0 && !str_contains("\r\n\v\f\x85", $stdout[$cursor])) {
+                continue;
+            }
+            $start = $cursor + 1;
+            $length = $end - $start;
+            $end = $cursor;
+            if ($length === 0) {
+                continue;
+            }
             try {
-                $value = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+                $value = json_decode(substr($stdout, $start, $length), true, flags: JSON_THROW_ON_ERROR);
                 if (is_array($value)) {
                     return $value;
                 }
@@ -672,6 +725,31 @@ final class CliRenderer
         }
 
         return [];
+    }
+
+    private function streamSize(mixed $stream): int
+    {
+        $stats = fstat($stream);
+        if (!is_array($stats) || !is_int($stats['size'] ?? null)) {
+            throw new RuntimeException('cannot inspect Pliego process output stream');
+        }
+
+        return $stats['size'];
+    }
+
+    /** @return array{string, bool} */
+    private function readBoundedStream(mixed $stream, int $maximum): array
+    {
+        $size = $this->streamSize($stream);
+        if (!rewind($stream)) {
+            throw new RuntimeException('cannot rewind Pliego process output stream');
+        }
+        $bytes = stream_get_contents($stream, $maximum + 1);
+        if (!is_string($bytes)) {
+            throw new RuntimeException('cannot read Pliego process output stream');
+        }
+
+        return [substr($bytes, 0, $maximum), $size > $maximum || strlen($bytes) > $maximum];
     }
 
     private function isAbsolutePath(string $path): bool
