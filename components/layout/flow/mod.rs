@@ -1481,6 +1481,21 @@ fn retained_table_rows<'a>(
     let mut group_fragments = Vec::new();
 
     for child in &grid.children {
+        // Explicit columns retain non-painting geometry before the row fragments.
+        // Their backgrounds are already retained on the owning cells, so these
+        // empty track markers do not participate in row pagination.
+        if let Fragment::Positioning(track) = child &&
+            !track.is_line_box() &&
+            track.children.is_empty() &&
+            matches!(
+                LayoutDisplay::from(track.base.style().get_box().display),
+                LayoutDisplay::GeneratingBox(DisplayGeneratingBox::LayoutInternal(
+                    DisplayLayoutInternal::TableColumn | DisplayLayoutInternal::TableColumnGroup,
+                ))
+            )
+        {
+            continue;
+        }
         let Fragment::Box(child) = child else {
             return Err(TableGroupUnsupportedReason::UnsupportedLayout);
         };

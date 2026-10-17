@@ -1,0 +1,168 @@
+{
+  "schema": "pliego.business-representative-fixtures",
+  "version": 1,
+  "rights": "Locally authored synthetic business HTML/CSS/data; MPL-2.0. Copied asset rights remain in accompanying DejaVu/WPT notices and existing JPEG provenance.",
+  "page": {
+    "width_app_units": 36000,
+    "height_app_units": 48000,
+    "margins_app_units": {
+      "top": 2160,
+      "right": 2160,
+      "bottom": 2160,
+      "left": 2160
+    }
+  },
+  "cases": [
+    {
+      "name": "long-statement",
+      "input_files": [
+        "long-statement/document.html",
+        "long-statement/styles.css",
+        "assets/DejaVuSans.ttf",
+        "assets/DejaVuSans-Bold.ttf"
+      ],
+      "expected_pages": 5,
+      "rows": 96,
+      "period_groups": [
+        48,
+        48
+      ],
+      "row_height_css_px": 24,
+      "header_height_css_px": 24,
+      "lead_height_css_px": 48,
+      "expected_rows_per_page": [
+        27,
+        21,
+        29,
+        19,
+        0
+      ],
+      "amount_step": "1.25",
+      "expected_total": "5820.00",
+      "expected_fonts": [
+        "DejaVuSans",
+        "DejaVuSans-Bold"
+      ]
+    },
+    {
+      "name": "operations-report",
+      "input_files": [
+        "operations-report/document.html",
+        "operations-report/styles.css",
+        "assets/DejaVuSans.ttf",
+        "assets/DejaVuSans-Bold.ttf",
+        "assets/DejaVuSerif-Italic.ttf",
+        "assets/local-mark.png",
+        "assets/inspection-tile.jpg"
+      ],
+      "expected_pages": 2,
+      "expected_fonts": [
+        "DejaVuSans",
+        "DejaVuSans-Bold",
+        "DejaVuSerif-Italic"
+      ],
+      "expected_image_sizes": {
+        "image/png": [
+          100,
+          100
+        ],
+        "image/jpeg": [
+          32,
+          16
+        ]
+      },
+      "image_bounds_css_px": [
+        [
+          [
+            48,
+            188,
+            96,
+            48
+          ],
+          [
+            168,
+            188,
+            128,
+            64
+          ]
+        ],
+        [
+          [
+            48,
+            188,
+            128,
+            64
+          ],
+          [
+            196,
+            188,
+            96,
+            48
+          ]
+        ]
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "assets/DejaVu-LICENSE.txt",
+      "bytes": 8816,
+      "sha256": "sha256:7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93"
+    },
+    {
+      "path": "assets/DejaVuSans-Bold.ttf",
+      "bytes": 705684,
+      "sha256": "sha256:e6476c1b80502924294eed40894c5b18e06c181444ca953e5334262df9c27724"
+    },
+    {
+      "path": "assets/DejaVuSans.ttf",
+      "bytes": 757076,
+      "sha256": "sha256:7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954"
+    },
+    {
+      "path": "assets/DejaVuSerif-Italic.ttf",
+      "bytes": 345996,
+      "sha256": "sha256:2e39b1d50f90b933b00c7bb54a96afd3f86419b3d717c7cf202e36f2d4973e47"
+    },
+    {
+      "path": "assets/inspection-tile.jpg",
+      "bytes": 668,
+      "sha256": "sha256:3190ed639c725029d490499dc085cdb0b915288dba5f0b4b30d32c6bdd222759"
+    },
+    {
+      "path": "assets/jpeg-provenance.json",
+      "bytes": 1126,
+      "sha256": "sha256:b80222e4ebaeeb9707ff9a4cdcedebffcbc3a3312f5578a55a14be92fb6c1e96"
+    },
+    {
+      "path": "assets/local-mark.png",
+      "bytes": 649,
+      "sha256": "sha256:bb36943f5b0e42dc6196411db24de7f1dec725f3d22568d91000e19eba241e36"
+    },
+    {
+      "path": "assets/WPT-LICENSE.md",
+      "bytes": 1500,
+      "sha256": "sha256:5fac07febb0e2a97fb0d7b0def149ec08b642e1ba4b9c345283ab1cbd2af6570"
+    },
+    {
+      "path": "long-statement/document.html",
+      "bytes": 7365,
+      "sha256": "sha256:a9d6cbb74bd876a95ed00f4445eb34ec79211381532bfe166c228f74d59e3fec"
+    },
+    {
+      "path": "long-statement/styles.css",
+      "bytes": 972,
+      "sha256": "sha256:cc2b9cbe27042e8b2419cd1737605ea6ec5e1e35be3dc1b7549781794c30630a"
+    },
+    {
+      "path": "operations-report/document.html",
+      "bytes": 1019,
+      "sha256": "sha256:f2d8006166fd02c2dc435845e55af3599444f620111b4789c3ab3cf2e1857512"
+    },
+    {
+      "path": "operations-report/styles.css",
+      "bytes": 1318,
+      "sha256": "sha256:f438c1ca5f1cbf94902ab1ab0ef88dd419eedd4d61c1d3a15a3671a129f3e4ec"
+    }
+  ]
+}

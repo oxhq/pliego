@@ -1,0 +1,64 @@
+{
+  "schema": "pliego.business-representative-provenance",
+  "version": 1,
+  "copied_assets": [
+    {
+      "source": "components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf",
+      "copy": "assets/DejaVuSans.ttf",
+      "bytes": 757076,
+      "sha256": "sha256:7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans-Bold.ttf",
+      "copy": "assets/DejaVuSans-Bold.ttf",
+      "bytes": 705684,
+      "sha256": "sha256:e6476c1b80502924294eed40894c5b18e06c181444ca953e5334262df9c27724",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSerif-Italic.ttf",
+      "copy": "assets/DejaVuSerif-Italic.ttf",
+      "bytes": 345996,
+      "sha256": "sha256:2e39b1d50f90b933b00c7bb54a96afd3f86419b3d717c7cf202e36f2d4973e47",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "components/fonts/tests/support/dejavu-fonts-ttf-2.37/LICENSE",
+      "copy": "assets/DejaVu-LICENSE.txt",
+      "bytes": 8816,
+      "sha256": "sha256:7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "tests/wpt/tests/css/CSS2/backgrounds/support/100x100-lime.png",
+      "copy": "assets/local-mark.png",
+      "bytes": 649,
+      "sha256": "sha256:bb36943f5b0e42dc6196411db24de7f1dec725f3d22568d91000e19eba241e36",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "tests/wpt/tests/LICENSE.md",
+      "copy": "assets/WPT-LICENSE.md",
+      "bytes": 1500,
+      "sha256": "sha256:5fac07febb0e2a97fb0d7b0def149ec08b642e1ba4b9c345283ab1cbd2af6570",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "ports/pliego/tests/fixtures/jpeg/rgb-444.jpg",
+      "copy": "assets/inspection-tile.jpg",
+      "bytes": 668,
+      "sha256": "sha256:3190ed639c725029d490499dc085cdb0b915288dba5f0b4b30d32c6bdd222759",
+      "adaptation": "None; exact existing repository bytes."
+    },
+    {
+      "source": "ports/pliego/tests/fixtures/jpeg/provenance.json",
+      "copy": "assets/jpeg-provenance.json",
+      "bytes": 1126,
+      "sha256": "sha256:b80222e4ebaeeb9707ff9a4cdcedebffcbc3a3312f5578a55a14be92fb6c1e96",
+      "adaptation": "None; exact existing repository bytes."
+    }
+  ],
+  "authored": "New static synthetic account/operations data. No external business template, remote request, reader-produced golden, random values or runtime HTML generation.",
+  "image_meaning": "A WPT solid-color mark and an existing authored JPEG quadrant tile are explicitly synthetic visual evidence, not customer branding or a photograph."
+}
