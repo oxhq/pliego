@@ -6,6 +6,7 @@ namespace Pliego\Php;
 
 use InvalidArgumentException;
 use JsonException;
+use Pliego\Php\Internal\NativeProcesses;
 use RuntimeException;
 use UnexpectedValueException;
 
@@ -576,7 +577,7 @@ final readonly class RuntimeContract
         $pipes = [];
         $process = null;
         try {
-            $process = @proc_open(
+            $process = @NativeProcesses::open(
                 $arguments,
                 [0 => ['pipe', 'r'], 1 => $stdoutFile, 2 => $stderrFile],
                 $pipes,
@@ -606,7 +607,7 @@ final readonly class RuntimeContract
                 $status = proc_get_status($process);
             }
             $exitCode = $status['exitcode'];
-            $closedExitCode = proc_close($process);
+            $closedExitCode = NativeProcesses::close($process);
             $process = null;
             if ($exitCode < 0) {
                 $exitCode = $closedExitCode;
@@ -628,7 +629,7 @@ final readonly class RuntimeContract
                 if (proc_get_status($process)['running']) {
                     proc_terminate($process, 9);
                 }
-                proc_close($process);
+                NativeProcesses::close($process);
             }
             fclose($stdoutFile);
             fclose($stderrFile);

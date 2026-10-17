@@ -6,6 +6,7 @@ namespace Pliego\Php;
 
 use Pliego\Php\Internal\Api2InputJob;
 use Pliego\Php\Internal\CanonicalJson;
+use Pliego\Php\Internal\NativeProcesses;
 use RuntimeException;
 
 /** Offline native preview; never calls the document renderer. */
@@ -392,7 +393,7 @@ final readonly class PreviewEngine
         fwrite($in, $input);
         rewind($in);
         $pipes = [];
-        $process = proc_open($command, [0 => $in, 1 => $out, 2 => $err], $pipes, $cwd, null, ['bypass_shell' => true]);
+        $process = NativeProcesses::open($command, [0 => $in, 1 => $out, 2 => $err], $pipes, $cwd, null, ['bypass_shell' => true]);
         if (! is_resource($process)) {
             fclose($in);
             fclose($out);
@@ -412,7 +413,7 @@ final readonly class PreviewEngine
                 }
             } while ($status['running']);
             $exit = $status['exitcode'];
-            $closed = proc_close($process);
+            $closed = NativeProcesses::close($process);
             $process = null;
             if ($exit < 0) {
                 $exit = $closed;
@@ -436,7 +437,7 @@ final readonly class PreviewEngine
         } finally {
             if (is_resource($process)) {
                 proc_terminate($process, 9);
-                proc_close($process);
+                NativeProcesses::close($process);
             }
             fclose($in);
             fclose($out);

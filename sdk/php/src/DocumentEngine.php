@@ -13,6 +13,7 @@ use Pliego\Php\Exception\UnsupportedContractException;
 use Pliego\Php\Internal\Api2InputJob;
 use Pliego\Php\Internal\Api2ResultValidator;
 use Pliego\Php\Internal\CanonicalJson;
+use Pliego\Php\Internal\NativeProcesses;
 use RuntimeException;
 use Throwable;
 use UnexpectedValueException;
@@ -461,7 +462,7 @@ final class DocumentEngine
             if (!rewind($stdin)) {
                 throw new TransportException('cannot rewind the API 2 request transport');
             }
-            $process = @proc_open(
+            $process = @NativeProcesses::open(
                 [...$this->command, 'render-api2'],
                 [0 => $stdin, 1 => $stdout, 2 => $stderr],
                 $pipes,
@@ -494,7 +495,7 @@ final class DocumentEngine
                 $status = proc_get_status($process);
             }
             $exitCode = $status['exitcode'];
-            $closedExitCode = proc_close($process);
+            $closedExitCode = NativeProcesses::close($process);
             $process = null;
             if ($exitCode < 0) {
                 $exitCode = $closedExitCode;
@@ -516,7 +517,7 @@ final class DocumentEngine
                 if (proc_get_status($process)['running']) {
                     proc_terminate($process, 9);
                 }
-                proc_close($process);
+                NativeProcesses::close($process);
             }
             foreach ([$stdin, $stdout, $stderr] as $stream) {
                 if (is_resource($stream)) {

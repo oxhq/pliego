@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pliego\Laravel;
 
+use Pliego\Php\Internal\NativeProcesses;
+
 use Closure;
 use FilesystemIterator;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -258,7 +260,7 @@ final class ManagedRuntime
     private function probeVersion(string $binary): string
     {
         $pipes = [];
-        $process = proc_open(
+        $process = NativeProcesses::open(
             [$binary, '--version'],
             [
                 0 => ['pipe', 'r'],
@@ -276,7 +278,7 @@ final class ManagedRuntime
         $stderr = stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
-        $exitCode = proc_close($process);
+        $exitCode = NativeProcesses::close($process);
         if ($exitCode !== 0 || $stdout === false) {
             throw new RuntimeException('Installed Pliego runtime failed `--version`: '.trim($stderr === false ? '' : $stderr));
         }

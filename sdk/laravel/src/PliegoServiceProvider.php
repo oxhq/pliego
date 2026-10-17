@@ -6,12 +6,15 @@ namespace Pliego\Laravel;
 
 use Illuminate\Contracts\View\Factory as ViewFactory;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Queue\Events\JobTimedOut;
+use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\ServiceProvider;
 use Pliego\Laravel\Console\DoctorCommand;
 use Pliego\Laravel\Console\InstallCommand;
 use Pliego\Laravel\Console\PruneCommand;
 use Pliego\Php\DocumentEngine;
 use Pliego\Php\Internal\Api2InputJob;
+use Pliego\Php\Internal\NativeProcesses;
 use Pliego\Php\PreviewEngine;
 use Pliego\Php\RenderOptions;
 use RuntimeException;
@@ -20,6 +23,11 @@ final class PliegoServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        foreach ([JobTimedOut::class, WorkerStopping::class] as $event) {
+            $this->app['events']->listen($event, static function (): void {
+                NativeProcesses::cancelOwned();
+            });
+        }
         if ($this->app->runningInConsole()) {
             $this->commands([InstallCommand::class, DoctorCommand::class, PruneCommand::class]);
         }
