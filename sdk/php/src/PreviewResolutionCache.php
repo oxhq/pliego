@@ -81,7 +81,15 @@ final readonly class PreviewResolutionCache
                     if ($total + $bytes <= $this->maxBytes && $retained < 4096) {
                         break;
                     }
-                    $this->remove($root.'/'.$name);
+                    $evicted = $root.'/'.$name;
+                    $this->assertOwnedTree($evicted);
+                    // Retire atomically before deleting any files. If cleanup is
+                    // interrupted, the next lock owner recovers the pending tree.
+                    $retired = $root.'/pending-'.bin2hex(random_bytes(16));
+                    if (file_exists($retired) || is_link($retired) || ! rename($evicted, $retired)) {
+                        throw new RuntimeException('cannot retire resolution cache entry');
+                    }
+                    $this->remove($retired);
                     $total -= $entry['bytes'];
                     $retained--;
                 }

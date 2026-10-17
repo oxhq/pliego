@@ -25,6 +25,7 @@
         "test:preview": [
             "@php tests/preview_identity_test.php --transport",
             "@php tests/preview_resolution_test.php",
+            "@php tests/preview_resolution_eviction_test.php",
             "@php tests/preview_resolution_snapshot_test.php",
             "@php tests/preview_viewer_test.php"
         ],

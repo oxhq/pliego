@@ -587,14 +587,8 @@ fn render_page_png<'font, 'image>(
                     .map(|glyph| {
                         Ok(Glyph {
                             id: glyph.id,
-                            x: raster_value(
-                                glyph_raster_origin(glyph.x, raster_scale),
-                                "glyph.x",
-                            )?,
-                            y: raster_value(
-                                glyph_raster_origin(glyph.y, raster_scale),
-                                "glyph.y",
-                            )?,
+                            x: raster_value(glyph_raster_origin(glyph.x, raster_scale), "glyph.x")?,
+                            y: raster_value(glyph_raster_origin(glyph.y, raster_scale), "glyph.y")?,
                         })
                     })
                     .collect::<Result<Vec<_>, RasterError>>()?;
@@ -602,12 +596,10 @@ fn render_page_png<'font, 'image>(
                 // Boundary inspection must use the same resolved face as painting,
                 // including across pages; a resolver is not a second font authority.
                 let cached_font = &instance.font;
-                let face =
-                    ttf_parser::Face::parse(cached_font.data.as_ref(), cached_font.index).map_err(|_| {
-                        RasterError::UnsupportedOperation {
-                            index,
-                            kind: "invalid-boundary-font",
-                        }
+                let face = ttf_parser::Face::parse(cached_font.data.as_ref(), cached_font.index)
+                    .map_err(|_| RasterError::UnsupportedOperation {
+                        index,
+                        kind: "invalid-boundary-font",
                     })?;
                 let variable_face = if instance.variable_outline {
                     Some(
@@ -1608,9 +1600,174 @@ fn paint_page_stroke(
             return Err(RasterError::GeometryBudget("stroke output"));
         }
         context.set_fill_rule(peniko::Fill::NonZero);
-        context.fill_path(&clip_page_geometry(&outline, page)?);
+        let clipped = clip_page_geometry(&outline, page)?;
+        context.fill_path(&normalize_stroke_winding(&clipped));
     }
     Ok(())
+}
+
+/// Remove redundant local offset loops before Vello integrates their winding.
+/// Kurbo's inner joins can contain winding-two triangles. Their filled area is
+/// unchanged by removing one winding, but averaging first and clamping later
+/// would give those triangles too much antialias coverage.
+fn normalize_stroke_winding(path: &BezPath) -> BezPath {
+    if path
+        .iter()
+        .any(|element| matches!(element, PathEl::QuadTo(..) | PathEl::CurveTo(..)))
+    {
+        // Only normalize contours already linearized by page clipping. Curve
+        // flattening would require a separate geometric approximation argument.
+        return path.clone();
+    }
+    let mut contours = Vec::<Vec<Point>>::new();
+    let mut points = Vec::new();
+    for element in path.iter() {
+        match element {
+            PathEl::MoveTo(point) => {
+                if !points.is_empty() {
+                    return path.clone();
+                }
+                points.push(point);
+            },
+            PathEl::LineTo(point) => {
+                if points.is_empty() {
+                    return path.clone();
+                }
+                points.push(point);
+            },
+            PathEl::ClosePath => {
+                while points.len() > 1 && points.first() == points.last() {
+                    points.pop();
+                }
+                contours.push(std::mem::take(&mut points));
+            },
+            _ => unreachable!("stroke normalization uses linear contours"),
+        }
+    }
+    if !points.is_empty() {
+        return path.clone();
+    }
+    let contour_path = |contours: &[Vec<Point>]| {
+        let mut result = BezPath::new();
+        for contour in contours {
+            if let Some(first) = contour.first() {
+                result.move_to(*first);
+                for point in &contour[1..] {
+                    result.line_to(*point);
+                }
+                result.close_path();
+            }
+        }
+        result
+    };
+    let mut current = contour_path(&contours);
+    let mut changed = false;
+    // Charge candidate, intersection, winding, and replacement work to one
+    // bound. Unproved or over-budget contours retain their original geometry.
+    let mut work = 1_048_576_usize;
+    for contour_index in 0..contours.len() {
+        let mut index = 0;
+        while contours[contour_index].len() >= 4 && index < contours[contour_index].len() {
+            let count = contours[contour_index].len();
+            let contour = &contours[contour_index];
+            let [a, b, c, d] = std::array::from_fn(|offset| contour[(index + offset) % count]);
+            let extent = [a, b, c, d]
+                .into_iter()
+                .fold(1.0_f64, |value, p| value.max(p.x.abs()).max(p.y.abs()));
+            let epsilon = 128.0 * f64::EPSILON * extent * extent;
+            if work == 0 {
+                return if changed { current } else { path.clone() };
+            }
+            work -= 1;
+            let ab = b - a;
+            let cd = d - c;
+            let cross = ab.cross(cd);
+            if cross.abs() <= epsilon {
+                index += 1;
+                continue;
+            }
+            let t = (c - a).cross(cd) / cross;
+            let u = (c - a).cross(ab) / cross;
+            let margin = 128.0 * f64::EPSILON;
+            if !(margin..1.0 - margin).contains(&t) || !(margin..1.0 - margin).contains(&u) {
+                index += 1;
+                continue;
+            }
+            let intersection = a.lerp(b, t);
+            let area = (b - intersection).cross(c - intersection);
+            if area.abs() <= 8.0 * epsilon {
+                index += 1;
+                continue;
+            }
+            let cost = current.elements().len().saturating_mul(4);
+            if work < cost {
+                return if changed { current } else { path.clone() };
+            }
+            work -= cost;
+            let triangle = [intersection, b, c];
+            let separate = contours.iter().enumerate().all(|(other_index, other)| {
+                (0..other.len()).all(|edge| {
+                    (other_index == contour_index
+                        && (0..3).any(|offset| edge == (index + offset) % count))
+                        || !stroke_edge_meets_triangle(
+                            other[edge],
+                            other[(edge + 1) % other.len()],
+                            triangle,
+                            epsilon,
+                        )
+                })
+            });
+            let center = intersection + ((b - intersection) + (c - intersection)) / 3.0;
+            let loop_winding = if area > 0.0 { 1 } else { -1 };
+            if !separate || current.winding(center) * loop_winding < 2 {
+                index += 1;
+                continue;
+            }
+            // The three removed edges differ from the replacement only by this
+            // triangle. Other edges cannot change winding anywhere inside it;
+            // removing one of at least two equal windings preserves NonZero.
+            let contour = &mut contours[contour_index];
+            contour.rotate_left(index);
+            contour.splice(1..3, [intersection]);
+            current = contour_path(&contours);
+            changed = true;
+            index = 0;
+        }
+    }
+    if changed { current } else { path.clone() }
+}
+
+fn stroke_edge_meets_triangle(a: Point, b: Point, triangle: [Point; 3], epsilon: f64) -> bool {
+    let extent = triangle
+        .into_iter()
+        .chain([a, b])
+        .fold(1.0_f64, |value, p| value.max(p.x.abs()).max(p.y.abs()));
+    let epsilon = epsilon.max(128.0 * f64::EPSILON * extent * extent);
+    let sign = (triangle[1] - triangle[0])
+        .cross(triangle[2] - triangle[0])
+        .signum();
+    let (mut lower, mut upper) = (0.0_f64, 1.0_f64);
+    for edge in 0..3 {
+        let p = triangle[edge];
+        let tangent = triangle[(edge + 1) % 3] - p;
+        let start = sign * tangent.cross(a - p) + epsilon;
+        let end = sign * tangent.cross(b - p) + epsilon;
+        if start < 0.0 && end < 0.0 {
+            return false;
+        }
+        if (start < 0.0) != (end < 0.0) {
+            let t = start / (start - end);
+            if start < 0.0 {
+                lower = lower.max(t);
+            } else {
+                upper = upper.min(t);
+            }
+            if lower > upper {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn clip_page_geometry(path: &BezPath, page: KurboRect) -> Result<BezPath, RasterError> {
@@ -2493,6 +2650,180 @@ mod quality_tests {
         let image = Pixmap::from_png(Cursor::new(png)).unwrap();
         near(pixel(&image, 1, 1), [127.5, 127.5, 127.5, 255.0]);
         assert_eq!(scene, retained);
+    }
+
+    #[test]
+    fn quality_clipped_synthetic_bold_uses_area_at_inner_corners() {
+        const AHEM: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/text-scene/Ahem.ttf"
+        ));
+        let face = ttf_parser::Face::parse(AHEM, 0).unwrap();
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 200.5,
+                height: 160.5,
+            },
+            operations: vec![Operation::Text {
+                text: "R".into(),
+                font: "ahem".into(),
+                font_size: 16.0,
+                color: Color::default(),
+                glyphs: vec![SceneGlyph {
+                    id: u32::from(face.glyph_index('R').unwrap().0),
+                    x: 190.1,
+                    y: 140.9,
+                    advance: 16.0,
+                    text_range: Some(Utf8Range { start: 0, end: 1 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let retained = scene.clone();
+        // Independently enumerated device origins. Ahem R is a 16px square
+        // from baseline-12.8 to baseline+3.2; the round stroke has radius 1/3px.
+        for (scale, x, baseline, sample_y) in [
+            (1, 190.0_f64, 141.0, [128, 144]),
+            (2, 380.25, 281.75, [256, 287]),
+            (3, 570.25, 422.75, [384, 431]),
+            (4, 760.5, 563.5, [512, 575]),
+        ] {
+            let width = (200.5_f64 * f64::from(scale)).ceil() as u16;
+            let height = (160.5_f64 * f64::from(scale)).ceil() as u16;
+            let png = render_page_png_with_images_at_resolution(
+                &scene,
+                0,
+                RasterPageResolution {
+                    scale,
+                    width,
+                    height,
+                },
+                |_| {
+                    Some(RasterFontResource {
+                        bytes: AHEM,
+                        face_index: 0,
+                        variations: &[],
+                        synthetic_bold: true,
+                    })
+                },
+                |_| None,
+            )
+            .unwrap();
+            let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+            let factor = f64::from(scale);
+            let top = baseline - 12.8 * factor;
+            let bottom = baseline + 3.2 * factor;
+            let radius = factor / 3.0;
+            let sample_x = x.floor() as usize;
+            let overlap = |start: f64, end: f64, pixel: usize| {
+                ((pixel as f64 + 1.0).min(end) - (pixel as f64).max(start)).max(0.0)
+            };
+            for y in sample_y {
+                let fill = overlap(x, x + 16.0 * factor, sample_x) * overlap(top, bottom, y);
+                let inner = overlap(x + radius, x + 16.0 * factor - radius, sample_x)
+                    * overlap(top + radius, bottom - radius, y);
+                // The intersections with the outer bounding rectangle lie
+                // inside the round contour at these independently chosen pixels.
+                let outer = overlap(x - radius, x + 16.0 * factor + radius, sample_x)
+                    * overlap(top - radius, bottom + radius, y);
+                // Two black source-over paints give 255*(1-fill)*(1-outer+inner).
+                // In particular,
+                // scale1 predicts 15.866.. /95.2, and scale2 lower predicts2.567..
+                let expected = 255.0 * (1.0 - fill) * (1.0 - outer + inner);
+                near(
+                    pixel(&image, sample_x, y),
+                    [expected, expected, expected, 255.0],
+                );
+            }
+            if scale == 2 {
+                // The other affected pixel intersects the lower-left round
+                // join. Integrate sqrt((2/3)^2-u^2) from u=0 to1/4 exactly.
+                let outer = 0.65 + 55.0_f64.sqrt() / 96.0 + (2.0 / 9.0) * (3.0_f64 / 8.0).asin();
+                let expected = 255.0 * (1.0 - 0.75 * 0.15) * (1.0 - outer);
+                near(
+                    pixel(&image, 380, 288),
+                    [expected, expected, expected, 255.0],
+                );
+            }
+            let edge = if scale % 2 == 1 { 127.5 } else { 0.0 };
+            near(
+                pixel(&image, usize::from(width - 1), baseline as usize),
+                [edge, edge, edge, 255.0],
+            );
+            assert_eq!(scene, retained);
+        }
+    }
+
+    #[test]
+    fn stroke_winding_normalization_preserves_nonzero_area_and_reversal() {
+        let path = kurbo::stroke(
+            KurboRect::new(2.0, 2.0, 10.0, 10.0).to_path(0.001).iter(),
+            &KurboStroke::new(2.0),
+            &kurbo::StrokeOpts::default(),
+            0.001,
+        );
+        let path = bounded_page_flatten(&path).unwrap();
+        for original in [path.clone(), path.reverse_subpaths()] {
+            let normalized = normalize_stroke_winding(&original);
+            assert_eq!(original.bounding_box(), normalized.bounding_box());
+            let loop_center = Point::new(2.75, 2.75);
+            assert_eq!(original.winding(loop_center).abs(), 2);
+            assert_eq!(normalized.winding(loop_center).abs(), 1);
+            assert_eq!(normalized.winding(Point::new(6.0, 6.0)), 0);
+            for y in 0..96 {
+                for x in 0..96 {
+                    let point =
+                        Point::new((f64::from(x) + 0.37) / 8.0, (f64::from(y) + 0.61) / 8.0);
+                    assert_eq!(original.winding(point) != 0, normalized.winding(point) != 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stroke_winding_normalization_keeps_real_loops_and_other_edges() {
+        let mut bowtie = BezPath::new();
+        bowtie.move_to((0.0, 0.0));
+        bowtie.line_to((4.0, 4.0));
+        bowtie.line_to((0.0, 4.0));
+        bowtie.line_to((4.0, 0.0));
+        bowtie.close_path();
+        assert_eq!(normalize_stroke_winding(&bowtie), bowtie);
+        let path = kurbo::stroke(
+            KurboRect::new(2.0, 2.0, 10.0, 10.0).to_path(0.001).iter(),
+            &KurboStroke::new(2.0),
+            &kurbo::StrokeOpts::default(),
+            0.001,
+        );
+        assert_eq!(normalize_stroke_winding(&path), path);
+        let path = bounded_page_flatten(&path).unwrap();
+        // Crossing, boundary-touching, and interior zero-area contours all make
+        // the proof uncertain. Shared coordinates do not justify skipping edges.
+        for (a, b) in [
+            ((2.5, 1.5), (2.5, 3.5)),
+            ((3.0, 2.0), (4.0, 1.0)),
+            ((2.75, 2.75), (2.8, 2.8)),
+        ] {
+            let mut obstructed = path.clone();
+            obstructed.move_to(a);
+            obstructed.line_to(b);
+            obstructed.close_path();
+            let normalized = normalize_stroke_winding(&obstructed);
+            assert_eq!(normalized.winding(Point::new(2.75, 2.75)).abs(), 2);
+        }
+        let mut open = path.clone();
+        open.move_to((2.75, 2.75));
+        open.line_to((2.8, 2.8));
+        assert_eq!(normalize_stroke_winding(&open), open);
+        let hole = KurboRect::new(0.0, 0.0, 12.0, 12.0).to_path(0.001);
+        let mut hole = hole;
+        hole.extend(
+            KurboRect::new(2.0, 2.0, 10.0, 10.0)
+                .to_path(0.001)
+                .reverse_subpaths()
+                .iter(),
+        );
+        assert_eq!(normalize_stroke_winding(&hole), hole);
     }
 
     #[test]
