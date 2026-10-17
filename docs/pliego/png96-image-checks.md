@@ -22,6 +22,16 @@ These are tested static RGBA8 cases with no color-profile/gamma/animation metada
 not a general image fidelity promise or release gate. Other PNG variants, codecs,
 arbitrary scaling, transforms and higher DPI remain outside this evidence.
 
+The PDF exporter can represent a small opaque multicolor PNG grid as exact-color
+rectangles under the strict placement and resource limits in
+[ADR 0016](adr/0016-document-scene-pdf-backend.md). Uniform, translucent, profiled,
+animated, fractionally placed, clipped or over-budget images retain the ordinary
+image encoder. Integer CSS cell edges align at native scales 1-4, but this geometric
+property does not establish reader equivalence at those scales. A candidate still
+requires actual native and independently rasterized frozen-PDF checks. This encoding
+does not extend the image-excluded [ADR 0020](adr/0020-cairo96-reference-profile.md)
+inventory, qualify other reader DPI, or replace existing failed receipts.
+
 ICC conversion has a separate check in
 `sdk/laravel/tests/production_png_profile_test.php`. Its consistently rebound
 resource closure exercises offline replay without generating another PDF. The

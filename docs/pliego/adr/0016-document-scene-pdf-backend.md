@@ -31,6 +31,21 @@ The adapter does the following:
 - converts CSS pixels to PDF points exactly once inside the adapter so PDF choices cannot affect
   layout or scene geometry.
 
+For a small opaque multicolor PNG grid, the adapter may paint exact-color rectangles
+through Krilla instead of an image XObject. This applies only to static 8-bit RGB/RGBA
+PNGs with 2-16 texels, at least two colors, fully opaque samples, and only IHDR, IDAT
+and IEND chunks. Each placement must have an exact integer CSS origin and positive
+integer CSS texel dimensions, lie entirely inside the physical page, and have exactly
+representable PDF edges. No coordinate snapping or color fitting is applied.
+
+The original image remains cached for other placements. Optional decoding failures,
+ineligible inputs and exhausted optimization budgets retain the existing image path;
+the ordinary image admission limits still apply. Extra work is bounded to 1 MiB of
+candidate inspection, 4,096 cached texels and 4,096 emitted rectangles per document,
+with at most 4 KiB of encoded input per candidate. This encoding is selected during
+a new PDF generation. Preview and resolution replay never rewrite a retained PDF
+or alter the canonical image operation or resource bytes.
+
 Krilla's positioned-glyph API delegates bidi, fallback, shaping, and layout to the caller. Its
 glyph-to-text mapping emits `ToUnicode` data and uses `ActualText` where one-to-one mapping is not
 sufficient. This matches Pliego's retained-layout boundary.

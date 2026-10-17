@@ -27,6 +27,40 @@ const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LINK_BYTES: usize = 8 * 1024;
 pub const CSS_PX_TO_PDF_PT: f64 = 72.0 / 96.0;
 
+// Optional lowering of tiny, opaque integer-aligned PNG grids. These limits
+// bound extra inspection/cache work and expansion across repeated placements;
+// exhaustion retains the existing image representation and admission policy.
+const PDF_GRID_INSPECTION_BYTES: usize = 1024 * 1024;
+const PDF_GRID_CELL_BUDGET: usize = 4096;
+
+struct CachedPdfImage {
+    image: Image,
+    orientation: image::metadata::Orientation,
+    grid: Option<TinyRgbGrid>,
+}
+
+fn cache_tiny_png_grid(
+    bytes: &[u8],
+    inspected_bytes: &mut usize,
+    cached_cells: &mut usize,
+) -> Option<TinyRgbGrid> {
+    if bytes.len() > 4096 || *cached_cells >= PDF_GRID_CELL_BUDGET {
+        return None;
+    }
+    let inspected = inspected_bytes.checked_add(bytes.len())?;
+    if inspected > PDF_GRID_INSPECTION_BYTES {
+        return None;
+    }
+    *inspected_bytes = inspected;
+    let grid = tiny_png_grid(bytes)?;
+    let cells = cached_cells.checked_add(grid.colors.len())?;
+    if cells > PDF_GRID_CELL_BUDGET {
+        return None;
+    }
+    *cached_cells = cells;
+    Some(grid)
+}
+
 /// A variation coordinate retained for a PDF font instance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PdfFontVariation {
@@ -228,8 +262,11 @@ pub fn render_document_pdf<'font, 'image>(
     settings.enable_tagging = false;
     let mut document = Document::new_with(settings);
     let mut fonts = HashMap::<String, (Font, bool)>::new();
-    let mut images = HashMap::<String, (Image, image::metadata::Orientation)>::new();
+    let mut images = HashMap::<String, CachedPdfImage>::new();
     let mut image_budget = ImageBudget::default();
+    let mut inspected_grid_bytes = 0;
+    let mut cached_grid_cells = 0;
+    let mut remaining_grid_cells = PDF_GRID_CELL_BUDGET;
     for source_page in &scene.pages {
         let width = pdf_length(source_page.size.width, "page.width")?;
         let height = pdf_length(source_page.size.height, "page.height")?;
@@ -365,9 +402,22 @@ pub fn render_document_pdf<'font, 'image>(
                         if !images.contains_key(resource) {
                             let bytes = resolve_image(resource)
                                 .ok_or_else(|| PdfError::MissingImage(resource.clone()))?;
+                            // Keep the ordinary decoder/admission authoritative even
+                            // when this optional representation is available.
+                            let (image, orientation) =
+                                load_image(resource, bytes, &mut image_budget)?;
+                            let grid = cache_tiny_png_grid(
+                                bytes,
+                                &mut inspected_grid_bytes,
+                                &mut cached_grid_cells,
+                            );
                             images.insert(
                                 resource.clone(),
-                                load_image(resource, bytes, &mut image_budget)?,
+                                CachedPdfImage {
+                                    image,
+                                    orientation,
+                                    grid,
+                                },
                             );
                         }
                         let size = PdfSize::from_wh(
@@ -378,9 +428,50 @@ pub fn render_document_pdf<'font, 'image>(
                             operation: operation_index,
                             kind: "image",
                         })?;
-                        let (image, orientation) = &images[resource];
+                        let CachedPdfImage {
+                            image,
+                            orientation,
+                            grid,
+                        } = &images[resource];
                         let x = pdf_length(bounds.x, "image.x")?;
                         let y = pdf_length(bounds.y, "image.y")?;
+                        if *orientation == image::metadata::Orientation::NoTransforms {
+                            let paths = grid.as_ref().and_then(|grid| {
+                                grid_rectangles(
+                                    grid,
+                                    bounds,
+                                    &source_page.size,
+                                    &mut remaining_grid_cells,
+                                )?
+                                .into_iter()
+                                .map(|([x, y, width, height], color)| {
+                                    let mut builder = PathBuilder::new();
+                                    builder.push_rect(PdfRect::from_xywh(x, y, width, height)?);
+                                    Some((builder.finish()?, color))
+                                })
+                                .collect::<Option<Vec<_>>>()
+                            });
+                            if let Some(paths) = paths {
+                                // PDF graphics-state push/pop does not restore Krilla's
+                                // logical fill/stroke values, so preserve both explicitly.
+                                let old_fill = surface.get_fill().cloned();
+                                let old_stroke = surface.get_stroke().cloned();
+                                surface.push_transform(&Transform::identity());
+                                surface.set_stroke(None);
+                                for (path, [r, g, b]) in paths {
+                                    surface.set_fill(Some(Fill {
+                                        paint: rgb::Color::new(r, g, b).into(),
+                                        opacity: NormalizedF32::ONE,
+                                        rule: PdfFillRule::NonZero,
+                                    }));
+                                    surface.draw_path(&path);
+                                }
+                                surface.pop();
+                                surface.set_fill(old_fill);
+                                surface.set_stroke(old_stroke);
+                                continue;
+                            }
+                        }
                         if *orientation == image::metadata::Orientation::NoTransforms {
                             surface.push_transform(&Transform::from_translate(x, y));
                             surface.draw_image(image.clone(), size);
@@ -823,4 +914,659 @@ fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(
         bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
     ))
+}
+
+#[cfg(test)]
+mod tiny_png_grid_pdf_tests {
+    use super::*;
+    use crate::{OperationMeta, Page, Rect, Size};
+
+    fn multicolor_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0])
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        bytes
+    }
+
+    fn image_scene(origins: impl IntoIterator<Item = f64>) -> DocumentScene {
+        DocumentScene::new(Page {
+            size: Size {
+                width: 100.0,
+                height: 100.0,
+            },
+            operations: origins
+                .into_iter()
+                .map(|x| Operation::Image {
+                    bounds: Rect {
+                        x,
+                        y: 8.0,
+                        width: 6.0,
+                        height: 10.0,
+                    },
+                    resource: "grid".into(),
+                    meta: OperationMeta::default(),
+                })
+                .collect(),
+        })
+    }
+
+    fn image_object_count(pdf: &[u8]) -> usize {
+        [b"/Subtype/Image".as_slice(), b"/Subtype /Image".as_slice()]
+            .iter()
+            .map(|marker| {
+                pdf.windows(marker.len())
+                    .filter(|window| window == marker)
+                    .count()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn tiny_png_grid_pdf_encoding_preserves_scene_and_cached_fallback() {
+        let bytes = multicolor_png();
+        let scene = image_scene([4.0, 24.0]);
+        let original = scene.clone();
+        let mut resolutions = 0;
+        let grid_pdf = render_document_pdf(
+            &scene,
+            |_| None,
+            |_| {
+                resolutions += 1;
+                Some(bytes.as_slice())
+            },
+        )
+        .unwrap();
+        assert_eq!(scene, original);
+        assert_eq!(resolutions, 1);
+        assert_eq!(
+            image_object_count(&grid_pdf),
+            0,
+            "eligible grids use exact color cells"
+        );
+
+        // The same cached resource needs its ordinary image representation at a
+        // fractional placement; cache eligibility must not force every placement.
+        let mixed = image_scene([4.0, 24.25, 44.0]);
+        let original = mixed.clone();
+        let mut resolutions = 0;
+        let mixed_pdf = render_document_pdf(
+            &mixed,
+            |_| None,
+            |_| {
+                resolutions += 1;
+                Some(bytes.as_slice())
+            },
+        )
+        .unwrap();
+        assert_eq!(mixed, original);
+        assert_eq!(resolutions, 1);
+        assert_eq!(
+            image_object_count(&mixed_pdf),
+            1,
+            "fractional fallback retains cached image"
+        );
+    }
+
+    #[test]
+    fn tiny_png_grid_pdf_document_cap_counts_repeated_placements() {
+        let bytes = multicolor_png();
+        let scene = image_scene(std::iter::repeat_n(4.0, PDF_GRID_CELL_BUDGET / 4 + 1));
+        let mut resolutions = 0;
+        let pdf = render_document_pdf(
+            &scene,
+            |_| None,
+            |_| {
+                resolutions += 1;
+                Some(bytes.as_slice())
+            },
+        )
+        .unwrap();
+        assert_eq!(resolutions, 1);
+        assert_eq!(
+            image_object_count(&pdf),
+            1,
+            "exhaustion uses the ordinary cached image"
+        );
+    }
+
+    #[test]
+    fn tiny_png_grid_cache_work_and_storage_exhaustion_are_fallbacks() {
+        let bytes = multicolor_png();
+        let mut inspected = PDF_GRID_INSPECTION_BYTES - bytes.len() + 1;
+        let mut cached = 0;
+        let before = inspected;
+        assert!(cache_tiny_png_grid(&bytes, &mut inspected, &mut cached).is_none());
+        assert_eq!((inspected, cached), (before, 0));
+
+        inspected = 0;
+        cached = PDF_GRID_CELL_BUDGET - 3;
+        assert!(cache_tiny_png_grid(&bytes, &mut inspected, &mut cached).is_none());
+        assert_eq!((inspected, cached), (bytes.len(), PDF_GRID_CELL_BUDGET - 3));
+
+        inspected = 0;
+        cached = 0;
+        assert!(cache_tiny_png_grid(&bytes, &mut inspected, &mut cached).is_some());
+        assert_eq!((inspected, cached), (bytes.len(), 4));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TinyRgbGrid {
+    width: u32,
+    height: u32,
+    colors: Vec<[u8; 3]>,
+}
+
+fn tiny_png_grid(bytes: &[u8]) -> Option<TinyRgbGrid> {
+    if bytes.len() > 4096 || bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let mut cursor = 8usize;
+    let mut state = 0u8; // 0: IHDR required,1: first IDAT required,2: IDATs,3: ended.
+    let mut dimensions = None;
+    while cursor < bytes.len() {
+        let header = bytes.get(cursor..cursor.checked_add(8)?)?;
+        let length = usize::try_from(u32::from_be_bytes(header[..4].try_into().ok()?)).ok()?;
+        let end = cursor.checked_add(12)?.checked_add(length)?;
+        let chunk = bytes.get(cursor..end)?;
+        match &header[4..8] {
+            b"IHDR" if state == 0 && cursor == 8 && length == 13 => {
+                let data = &chunk[8..21];
+                let width = u32::from_be_bytes(data[..4].try_into().ok()?);
+                let height = u32::from_be_bytes(data[4..8].try_into().ok()?);
+                let cells = width.checked_mul(height)?;
+                if !(2..=16).contains(&cells)
+                    || width == 0
+                    || height == 0
+                    || data[8] != 8
+                    || !matches!(data[9], 2 | 6)
+                    || data[10] != 0
+                    || data[11] != 0
+                    || data[12] != 0
+                {
+                    return None;
+                }
+                dimensions = Some((width, height, data[9]));
+                state = 1;
+            },
+            b"IDAT" if state == 1 || state == 2 => state = 2,
+            b"IEND" if state == 2 && length == 0 && end == bytes.len() => state = 3,
+            _ => return None, // No metadata, palettes, transparency chunks or APNG.
+        }
+        cursor = end;
+    }
+    if state != 3 {
+        return None;
+    }
+    let (width, height, color_code) = dimensions?;
+    let channels = if color_code == 2 { 3usize } else { 4usize };
+    let cells = usize::try_from(width.checked_mul(height)?).ok()?;
+    let output_bytes = cells.checked_mul(channels)?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits { bytes: 128 * 1024 });
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    decoder.ignore_checksums(false);
+    let mut reader = decoder.read_info().ok()?;
+    let info = reader.info();
+    let wanted_color = if color_code == 2 {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Rgba
+    };
+    if info.width != width
+        || info.height != height
+        || info.interlaced
+        || info.bit_depth != png::BitDepth::Eight
+        || info.color_type != wanted_color
+        || info.animation_control.is_some()
+        || info.frame_control.is_some()
+        || reader.output_buffer_size()? != output_bytes
+    {
+        return None;
+    }
+    let mut pixels = [0u8; 64];
+    let frame = reader.next_frame(pixels.get_mut(..output_bytes)?).ok()?;
+    if frame.width != width
+        || frame.height != height
+        || frame.bit_depth != png::BitDepth::Eight
+        || frame.color_type != wanted_color
+        || frame.line_size != usize::try_from(width).ok()?.checked_mul(channels)?
+        || frame.buffer_size() != output_bytes
+    {
+        return None;
+    }
+    // next_frame validates image data; finish also consumes/validates IEND CRC.
+    reader.finish().ok()?;
+    let mut colors = Vec::with_capacity(cells);
+    for pixel in pixels[..output_bytes].chunks_exact(channels) {
+        if channels == 4 && pixel[3] != 255 {
+            return None;
+        }
+        colors.push([pixel[0], pixel[1], pixel[2]]);
+    }
+    if colors.iter().all(|color| *color == colors[0]) {
+        return None;
+    }
+    Some(TinyRgbGrid {
+        width,
+        height,
+        colors,
+    })
+}
+
+// Error-free sum/product fences also reject loss hidden by a later f32 cast.
+fn grid_exact_sum(a: f64, b: f64) -> Option<f64> {
+    let sum = a + b;
+    let recovered_b = sum - a;
+    let error = (a - (sum - recovered_b)) + (b - recovered_b);
+    (sum.is_finite() && error == 0.0).then_some(sum)
+}
+
+fn grid_exact_product(a: f64, b: f64) -> Option<f64> {
+    let product = a * b;
+    (product.is_finite() && a.mul_add(b, -product) == 0.0).then_some(product)
+}
+
+fn grid_pdf_number(css: f64) -> Option<f32> {
+    let points = grid_exact_product(css, 0.75)?;
+    let value = points as f32;
+    (value.is_finite() && f64::from(value) == points).then_some(value)
+}
+
+fn grid_axis(origin: f64, step: f64, count: u32) -> Option<[f32; 17]> {
+    if count == 0 || count > 16 {
+        return None;
+    }
+    let mut edges = [0.0f32; 17];
+    for index in 0..=count {
+        let edge = grid_exact_sum(origin, grid_exact_product(step, f64::from(index))?)?;
+        edges[usize::try_from(index).ok()?] = grid_pdf_number(edge)?;
+    }
+    Some(edges)
+}
+
+fn grid_rectangles(
+    grid: &TinyRgbGrid,
+    bounds: &crate::Rect,
+    page: &crate::Size,
+    remaining_cells: &mut usize,
+) -> Option<Vec<([f32; 4], [u8; 3])>> {
+    let cells = usize::try_from(grid.width.checked_mul(grid.height)?).ok()?;
+    if !(2..=16).contains(&cells)
+        || grid.width == 0
+        || grid.height == 0
+        || grid.colors.len() != cells
+        || grid.colors.iter().all(|color| *color == grid.colors[0])
+        || *remaining_cells > 4096
+        || *remaining_cells < cells
+        || ![
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            page.width,
+            page.height,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        || bounds.x < 0.0
+        || bounds.y < 0.0
+        || bounds.x.fract() != 0.0
+        || bounds.y.fract() != 0.0
+        || bounds.width <= 0.0
+        || bounds.height <= 0.0
+        || page.width <= 0.0
+        || page.height <= 0.0
+    {
+        return None;
+    }
+    let cell_width = bounds.width / f64::from(grid.width);
+    let cell_height = bounds.height / f64::from(grid.height);
+    if !cell_width.is_finite()
+        || !cell_height.is_finite()
+        || cell_width <= 0.0
+        || cell_height <= 0.0
+        || cell_width.fract() != 0.0
+        || cell_height.fract() != 0.0
+        || grid_exact_product(cell_width, f64::from(grid.width))? != bounds.width
+        || grid_exact_product(cell_height, f64::from(grid.height))? != bounds.height
+        || grid_exact_sum(bounds.x, bounds.width)? > page.width
+        || grid_exact_sum(bounds.y, bounds.height)? > page.height
+    {
+        return None;
+    }
+    let xs = grid_axis(bounds.x, cell_width, grid.width)?;
+    let ys = grid_axis(bounds.y, cell_height, grid.height)?;
+    let width = grid_pdf_number(cell_width)?;
+    let height = grid_pdf_number(cell_height)?;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let mut rectangles = Vec::with_capacity(cells);
+    for row in 0..usize::try_from(grid.height).ok()? {
+        for column in 0..usize::try_from(grid.width).ok()? {
+            if grid_exact_sum(f64::from(xs[column]), f64::from(width))? != f64::from(xs[column + 1])
+                || grid_exact_sum(f64::from(ys[row]), f64::from(height))? != f64::from(ys[row + 1])
+            {
+                return None;
+            }
+            let index = row
+                .checked_mul(usize::try_from(grid.width).ok()?)?
+                .checked_add(column)?;
+            // Krilla surface coordinates use top-left x/y, matching the image path.
+            rectangles.push(([xs[column], ys[row], width, height], grid.colors[index]));
+        }
+    }
+    *remaining_cells -= cells; // Only a fully checked successful placement consumes.
+    Some(rectangles)
+}
+
+#[cfg(test)]
+mod integer_grid_candidate_tests {
+    use super::*;
+
+    fn png_bytes(
+        width: u32,
+        height: u32,
+        color: png::ColorType,
+        depth: png::BitDepth,
+        pixels: &[u8],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(pixels).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn rgb() -> Vec<u8> {
+        png_bytes(
+            2,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            &[255, 0, 0, 0, 0, 255],
+        )
+    }
+
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut result = (data.len() as u32).to_be_bytes().to_vec();
+        result.extend_from_slice(kind);
+        result.extend_from_slice(data);
+        let mut crc = u32::MAX;
+        for byte in &result[4..] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+        }
+        result.extend_from_slice(&(!crc).to_be_bytes());
+        result
+    }
+
+    fn replace_ihdr(bytes: &[u8], mutate: impl FnOnce(&mut [u8])) -> Vec<u8> {
+        let mut header = bytes[16..29].to_vec();
+        mutate(&mut header);
+        let mut result = bytes[..8].to_vec();
+        result.extend(chunk(b"IHDR", &header));
+        result.extend_from_slice(&bytes[33..]);
+        result
+    }
+
+    #[test]
+    fn tiny_grid_accepts_only_distinct_opaque_rgb_or_rgba() {
+        let expected = TinyRgbGrid {
+            width: 2,
+            height: 1,
+            colors: vec![[255, 0, 0], [0, 0, 255]],
+        };
+        assert_eq!(tiny_png_grid(&rgb()), Some(expected.clone()));
+        let rgba = png_bytes(
+            2,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            &[255, 0, 0, 255, 0, 0, 255, 255],
+        );
+        assert_eq!(tiny_png_grid(&rgba), Some(expected));
+        let translucent = png_bytes(
+            2,
+            1,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            &[255, 0, 0, 255, 0, 0, 255, 254],
+        );
+        assert!(tiny_png_grid(&translucent).is_none());
+        assert!(
+            tiny_png_grid(&png_bytes(
+                1,
+                1,
+                png::ColorType::Rgb,
+                png::BitDepth::Eight,
+                &[1, 2, 3]
+            ))
+            .is_none()
+        );
+        assert!(
+            tiny_png_grid(&png_bytes(
+                2,
+                1,
+                png::ColorType::Rgb,
+                png::BitDepth::Eight,
+                &[1, 2, 3, 1, 2, 3]
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn tiny_grid_rejects_other_depth_color_interlace_and_size() {
+        assert!(
+            tiny_png_grid(&png_bytes(
+                2,
+                1,
+                png::ColorType::Grayscale,
+                png::BitDepth::Eight,
+                &[0, 255]
+            ))
+            .is_none()
+        );
+        assert!(
+            tiny_png_grid(&png_bytes(
+                2,
+                1,
+                png::ColorType::Rgb,
+                png::BitDepth::Sixteen,
+                &[0; 12]
+            ))
+            .is_none()
+        );
+        let base = rgb();
+        assert!(tiny_png_grid(&replace_ihdr(&base, |header| header[12] = 1)).is_none());
+        assert!(
+            tiny_png_grid(&replace_ihdr(&base, |header| header[..4]
+                .copy_from_slice(&17u32.to_be_bytes())))
+            .is_none()
+        );
+        assert!(tiny_png_grid(&replace_ihdr(&base, |header| header[..4].fill(0))).is_none());
+        let mut oversized = base.clone();
+        oversized.resize(4097, 0);
+        assert!(tiny_png_grid(&oversized).is_none());
+    }
+
+    #[test]
+    fn tiny_grid_rejects_metadata_animation_and_bad_framing() {
+        let base = rgb();
+        for kind in [b"tEXt", b"gAMA", b"sRGB", b"acTL", b"tRNS", b"PLTE"] {
+            let mut candidate = base[..33].to_vec();
+            candidate.extend(chunk(kind, &[0]));
+            candidate.extend_from_slice(&base[33..]);
+            assert!(tiny_png_grid(&candidate).is_none());
+        }
+        let mut duplicate_header = base[..33].to_vec();
+        duplicate_header.extend_from_slice(&base[8..]);
+        assert!(tiny_png_grid(&duplicate_header).is_none());
+        let mut trailing = base.clone();
+        trailing.push(0);
+        assert!(tiny_png_grid(&trailing).is_none());
+        assert!(tiny_png_grid(&base[..base.len() - 1]).is_none());
+        let mut nonzero_end = base[..base.len() - 12].to_vec();
+        nonzero_end.extend(chunk(b"IEND", &[0]));
+        assert!(tiny_png_grid(&nonzero_end).is_none());
+    }
+
+    #[test]
+    fn tiny_grid_decoder_checks_crc_and_deflate_data() {
+        let base = rgb();
+        let mut bad_iend_crc = base.clone();
+        *bad_iend_crc.last_mut().unwrap() ^= 1;
+        assert!(tiny_png_grid(&bad_iend_crc).is_none());
+        let mut bad_ihdr_crc = base.clone();
+        bad_ihdr_crc[32] ^= 1;
+        assert!(tiny_png_grid(&bad_ihdr_crc).is_none());
+        let mut bad_data = base[..33].to_vec();
+        bad_data.extend(chunk(b"IDAT", &[1, 2, 3]));
+        bad_data.extend(chunk(b"IEND", &[]));
+        assert!(tiny_png_grid(&bad_data).is_none());
+
+        // Keep valid deflate pixels and PNG framing/CRC, damaging only Adler-32.
+        // The PNG crate's default ignores Adler; optional grid eligibility must not.
+        assert_eq!(&base[37..41], b"IDAT");
+        let length = u32::from_be_bytes(base[33..37].try_into().unwrap()) as usize;
+        let mut compressed = base[41..41 + length].to_vec();
+        *compressed.last_mut().unwrap() ^= 1;
+        let mut bad_adler = base[..33].to_vec();
+        bad_adler.extend(chunk(b"IDAT", &compressed));
+        bad_adler.extend_from_slice(&base[45 + length..]);
+        assert!(tiny_png_grid(&bad_adler).is_none());
+    }
+
+    fn bounds(x: f64, y: f64, width: f64, height: f64) -> crate::Rect {
+        crate::Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn grid_geometry_is_row_major_exact_pdf_and_page_contained() {
+        let grid = TinyRgbGrid {
+            width: 2,
+            height: 2,
+            colors: vec![[1, 0, 0], [0, 2, 0], [0, 0, 3], [4, 4, 4]],
+        };
+        let page = crate::Size {
+            width: 100.5,
+            height: 100.5,
+        };
+        let mut remaining = 4096;
+        let rectangles =
+            grid_rectangles(&grid, &bounds(4.0, 8.0, 6.0, 4.0), &page, &mut remaining).unwrap();
+        assert_eq!(
+            rectangles,
+            vec![
+                ([3.0, 6.0, 2.25, 1.5], [1, 0, 0]),
+                ([5.25, 6.0, 2.25, 1.5], [0, 2, 0]),
+                ([3.0, 7.5, 2.25, 1.5], [0, 0, 3]),
+                ([5.25, 7.5, 2.25, 1.5], [4, 4, 4])
+            ]
+        );
+        assert_eq!(remaining, 4092);
+        let mut edge_remaining = 4;
+        assert!(
+            grid_rectangles(
+                &grid,
+                &bounds(94.0, 96.0, 6.0, 4.0),
+                &page,
+                &mut edge_remaining
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn rejected_grid_geometry_never_consumes_cells() {
+        let grid = tiny_png_grid(&rgb()).unwrap();
+        let page = crate::Size {
+            width: 100.0,
+            height: 100.0,
+        };
+        for rectangle in [
+            bounds(0.25, 0.0, 4.0, 2.0),
+            bounds(0.0, 0.5, 4.0, 2.0),
+            bounds(0.0, 0.0, 3.0, 2.0),
+            bounds(-1.0, 0.0, 4.0, 2.0),
+            bounds(98.0, 0.0, 4.0, 2.0),
+            bounds(0.0, 99.0, 4.0, 2.0),
+            bounds(f64::NAN, 0.0, 4.0, 2.0),
+            bounds(0.0, 0.0, f64::INFINITY, 2.0),
+            bounds(0.0, 0.0, 0.0, 2.0),
+        ] {
+            let mut remaining = 4096;
+            assert!(grid_rectangles(&grid, &rectangle, &page, &mut remaining).is_none());
+            assert_eq!(remaining, 4096);
+        }
+        let huge_page = crate::Size {
+            width: 20_000_000.0,
+            height: 100.0,
+        };
+        let mut remaining = 4096;
+        assert!(
+            grid_rectangles(
+                &grid,
+                &bounds(16_777_217.0, 0.0, 4.0, 2.0),
+                &huge_page,
+                &mut remaining
+            )
+            .is_none()
+        );
+        assert_eq!(remaining, 4096);
+        let bad_page = crate::Size {
+            width: f64::NAN,
+            height: 100.0,
+        };
+        assert!(
+            grid_rectangles(
+                &grid,
+                &bounds(0.0, 0.0, 4.0, 2.0),
+                &bad_page,
+                &mut remaining
+            )
+            .is_none()
+        );
+        assert_eq!(remaining, 4096);
+    }
+
+    #[test]
+    fn repeated_placements_obey_one_document_cell_budget() {
+        let grid = tiny_png_grid(&rgb()).unwrap();
+        let page = crate::Size {
+            width: 10.0,
+            height: 10.0,
+        };
+        let rectangle = bounds(0.0, 0.0, 4.0, 2.0);
+        let mut remaining = 4096;
+        for _ in 0..2048 {
+            assert!(grid_rectangles(&grid, &rectangle, &page, &mut remaining).is_some());
+        }
+        assert_eq!(remaining, 0);
+        assert!(grid_rectangles(&grid, &rectangle, &page, &mut remaining).is_none());
+        assert_eq!(remaining, 0);
+        let mut not_a_document_budget = 4097;
+        assert!(grid_rectangles(&grid, &rectangle, &page, &mut not_a_document_budget).is_none());
+        assert_eq!(not_a_document_budget, 4097);
+    }
 }
