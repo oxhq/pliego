@@ -358,3 +358,21 @@ Preview or apply cleanup with:
 php artisan pliego:prune --dry-run
 php artisan pliego:prune
 ```
+
+The command also expires newly created SDK previews in `preview_work_dir`, using
+`preview_success_retention_seconds` (one day) and
+`preview_failure_retention_seconds` (seven days). Use `--previews-only` to leave
+the original document jobs and their PDFs untouched. Successful preview age starts
+at completion; incomplete jobs use their latest owned-file timestamp. A busy
+preview root is skipped, so schedule another prune rather than forcing deletion.
+Dry runs do not create retention files or delete evidence.
+
+Only previews enrolled by the SDK's lifecycle metadata are eligible. Older,
+unenrolled previews, unbound native staging directories, unexpected files and
+linked trees are preserved for application maintenance. Preview expiry invalidates
+its review evidence; it does not rerender or delete the separate retained PDF.
+Applications still own authorization, review persistence and retention policy.
+
+New generations isolate their native staging siblings inside a private enrolled
+envelope. Successful output keeps the existing `preview-<id>` path after atomic
+publication; abandoned envelopes are eligible under the failure retention policy.

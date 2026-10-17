@@ -7,6 +7,7 @@ namespace Pliego\Php;
 use Pliego\Php\Internal\Api2InputJob;
 use Pliego\Php\Internal\CanonicalJson;
 use Pliego\Php\Internal\NativeProcesses;
+use Pliego\Php\Internal\PreviewRetentionLock;
 use RuntimeException;
 
 /** Offline native preview; never calls the document renderer. */
@@ -29,6 +30,57 @@ final readonly class PreviewEngine
 
     public function preview(RenderResult $document): PreviewResult
     {
+        $root = PreviewRetentionLock::root($this->workDirectory);
+        $lock = PreviewRetentionLock::acquire($root, false, true);
+        $record = null;
+        try {
+            $id = bin2hex(random_bytes(16));
+            $record = @fopen($root.'/'.PreviewRetentionLock::RECORD_PREFIX.$id, 'x+b');
+            if ($record === false) {
+                throw new RuntimeException('cannot enroll preview retention');
+            }
+            self::retentionStatus($record, 'running');
+            // Native publication uses sibling staging directories. A private
+            // per-generation envelope binds those siblings to this enrolled id
+            // without adding entries to the native job's exclusive input tree.
+            $envelope = $root.'/'.PreviewRetentionLock::GENERATION_PREFIX.$id;
+            Api2InputJob::createPrivateRuntimeRoot($envelope);
+            $result = $this->previewAt($document, $envelope.'/runtime');
+            $entries = array_values(array_diff(scandir($envelope) ?: [], ['.', '..']));
+            if ($entries !== ['runtime']) {
+                throw new RuntimeException('preview generation envelope contains unpublished entries');
+            }
+            $published = $root.'/preview-'.$id;
+            if (file_exists($published) || is_link($published) || ! rename($envelope.'/runtime', $published)) {
+                throw new RuntimeException('cannot publish retained preview');
+            }
+            if (! rmdir($envelope)) {
+                throw new RuntimeException('cannot close preview generation envelope');
+            }
+            self::retentionStatus($record, 'success');
+
+            return new PreviewResult($document, $published, $result->receipt, $result->receiptIdentity);
+        } catch (\Throwable $error) {
+            if (is_resource($record)) {
+                try {
+                    self::retentionStatus($record, 'failure');
+                } catch (\Throwable) {
+                    // Keep the original rendering/validation error. A partial
+                    // status cannot become an eligible successful preview.
+                }
+            }
+            throw $error;
+        } finally {
+            if (is_resource($record)) {
+                fclose($record);
+            }
+            PreviewRetentionLock::release($lock);
+        }
+    }
+
+    /** Retention metadata stays in the parent: native input remains unchanged. */
+    private function previewAt(RenderResult $document, string $job): PreviewResult
+    {
         // Source bytes are hash-bound snapshots. The native worker additionally
         // attests the exclusive staged tree using platform file handles.
         $probe = $this->run([...$this->command, '--preview-contract-probe'], null, '');
@@ -43,11 +95,6 @@ final readonly class PreviewEngine
             throw new RuntimeException('preview engine differs from generation engine');
         }
         $source = self::assertSource($document);
-        $root = realpath($this->workDirectory);
-        if ($root === false || ! is_dir($root) || is_link($this->workDirectory) || $root === DIRECTORY_SEPARATOR) {
-            throw new RuntimeException('preview work directory must be an existing private directory');
-        }
-        $job = $root.'/preview-'.bin2hex(random_bytes(16));
         Api2InputJob::createPrivateRuntimeRoot($job);
         if (! mkdir($job.'/input', 0700)) {
             throw new RuntimeException('cannot create preview input');
@@ -133,6 +180,11 @@ final readonly class PreviewEngine
 
     /** Replay just one page at an integer native scale, retaining the original review. */
     public function pageResolution(PreviewResult $base, int $page, int $scale, ?PreviewResolutionCache $cache = null): PreviewResolutionResult
+    {
+        return PreviewRetentionLock::read($base->jobPath, fn (): PreviewResolutionResult => $this->pageResolutionUnlocked($base, $page, $scale, $cache));
+    }
+
+    private function pageResolutionUnlocked(PreviewResult $base, int $page, int $scale, ?PreviewResolutionCache $cache): PreviewResolutionResult
     {
         if ($page < 1 || $page > count($base->receipt['pages'] ?? []) || $scale < 1 || $scale > 4) {
             throw new \InvalidArgumentException('resolution page or scale is out of range');
@@ -380,6 +432,17 @@ final readonly class PreviewEngine
         }
 
         return true;
+    }
+
+    /** @param resource $record */
+    private static function retentionStatus($record, string $status): void
+    {
+        $bytes = $status."\n";
+        // All states have exactly eight bytes; never truncate a valid state
+        // before replacement, including during asynchronous worker termination.
+        if (! rewind($record) || fwrite($record, $bytes) !== strlen($bytes) || ! fflush($record)) {
+            throw new RuntimeException('cannot retain preview lifecycle status');
+        }
     }
 
     private function run(array $command, ?string $cwd, string $input): array

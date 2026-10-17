@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pliego\Php;
 
 use Pliego\Php\Internal\CanonicalJson;
+use Pliego\Php\Internal\PreviewRetentionLock;
 use RuntimeException;
 
 /** A native preview receipt bound to one retained generation. */
@@ -13,6 +14,11 @@ final readonly class PreviewResult
     public function __construct(public RenderResult $document, public string $jobPath, public array $receipt, public string $receiptIdentity) {}
 
     public function assertCurrent(): void
+    {
+        PreviewRetentionLock::read($this->jobPath, fn () => $this->assertCurrentUnlocked());
+    }
+
+    private function assertCurrentUnlocked(): void
     {
         PreviewEngine::assertSource($this->document);
         $bytes = PreviewEngine::readReceipt($this->jobPath.'/preview.json', $this->receiptIdentity);
@@ -36,9 +42,11 @@ final readonly class PreviewResult
         if ($number < 1 || $number > count($this->receipt['pages'] ?? [])) {
             throw new \InvalidArgumentException('preview page number is out of range');
         }
-        $this->assertCurrent();
-        $page = $this->receipt['pages'][$number - 1];
+        return PreviewRetentionLock::read($this->jobPath, function () use ($number): string {
+            $this->assertCurrentUnlocked();
+            $page = $this->receipt['pages'][$number - 1];
 
-        return PreviewEngine::verifiedBytes($this->jobPath.'/'.$page['path'], $page);
+            return PreviewEngine::verifiedBytes($this->jobPath.'/'.$page['path'], $page);
+        });
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pliego\Php;
 
 use Pliego\Php\Internal\CanonicalJson;
+use Pliego\Php\Internal\PreviewRetentionLock;
 use RuntimeException;
 
 /**
@@ -25,6 +26,11 @@ final class PreviewViewer
     public const MAX_INLINE_PNG_BYTES = 64 * 1024 * 1024;
 
     public static function html(PreviewResult $preview, string $title = 'Document preview', ?string $resolutionEndpoint = null, ?string $downloadEndpoint = null): string
+    {
+        return PreviewRetentionLock::read($preview->jobPath, static fn (): string => self::htmlUnlocked($preview, $title, $resolutionEndpoint, $downloadEndpoint));
+    }
+
+    private static function htmlUnlocked(PreviewResult $preview, string $title, ?string $resolutionEndpoint, ?string $downloadEndpoint): string
     {
         if ($resolutionEndpoint !== null && ! self::safeEndpoint($resolutionEndpoint)) {
             throw new RuntimeException('viewer resolution endpoint must be a root-relative path without query or fragment');

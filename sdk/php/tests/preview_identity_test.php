@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Pliego\Php\Internal\PreviewRetentionLock;
 use Pliego\Php\PreviewEngine;
 use Pliego\Php\PreviewResult;
 use Pliego\Php\RenderResult;
@@ -46,7 +47,9 @@ if (in_array('--transport', $argv, true)) {
     }
     $sourceBefore = PreviewEngine::assertSource($result);
     foreach (['--timeout', '--stderr', '--oversize'] as $flag) {
-        $jobsBefore = glob($root.'/preview-*');
+        $jobsBefore = glob($root.'/preview-*') ?: [];
+        $envelopesBefore = glob($root.'/'.PreviewRetentionLock::GENERATION_PREFIX.'*') ?: [];
+        $recordsBefore = glob($root.'/'.PreviewRetentionLock::RECORD_PREFIX.'*') ?: [];
         $started = hrtime(true);
         $rejected = false;
         try {
@@ -67,11 +70,26 @@ if (in_array('--transport', $argv, true)) {
         if ($elapsed > 10) {
             throw new RuntimeException("{$flag} exceeded bounded host duration");
         }
-        $created = array_values(array_diff(glob($root.'/preview-*'), $jobsBefore));
-        if (count($created) !== 1 || is_file($created[0].'/preview.json')) {
-            throw new RuntimeException("{$flag} published a successful preview receipt");
+        $created = array_values(array_diff(glob($root.'/preview-*') ?: [], $jobsBefore));
+        $envelopes = array_values(array_diff(glob($root.'/'.PreviewRetentionLock::GENERATION_PREFIX.'*') ?: [], $envelopesBefore));
+        $records = array_values(array_diff(glob($root.'/'.PreviewRetentionLock::RECORD_PREFIX.'*') ?: [], $recordsBefore));
+        if ($created !== [] || count($envelopes) !== 1 || count($records) !== 1) {
+            throw new RuntimeException("{$flag} did not retain exactly one private failed generation without public output");
         }
-        if ($flag === '--timeout' && is_dir($created[0].'/output')) {
+        $id = substr(basename($records[0]), strlen(PreviewRetentionLock::RECORD_PREFIX));
+        $expectedEnvelope = $root.'/'.PreviewRetentionLock::GENERATION_PREFIX.$id;
+        $public = $root.'/preview-'.$id;
+        $failedJob = $envelopes[0].'/runtime';
+        if (preg_match('/^[0-9a-f]{32}$/D', $id) !== 1
+            || realpath($envelopes[0]) !== realpath($expectedEnvelope)
+            || PreviewRetentionLock::status($records[0]) !== 'failure'
+            || ! is_dir($failedJob)
+            || file_exists($public) || is_link($public)
+            || file_exists($failedJob.'/preview.json') || is_link($failedJob.'/preview.json')
+        ) {
+            throw new RuntimeException("{$flag} retained an invalid failure enrollment or published a successful preview receipt");
+        }
+        if ($flag === '--timeout' && (file_exists($failedJob.'/output') || is_link($failedJob.'/output'))) {
             throw new RuntimeException('timed out worker reached output publication');
         }
         if (PreviewEngine::assertSource($result) !== $sourceBefore || $result->bytes() !== $pdf) {
@@ -154,24 +172,7 @@ $reject(fn () => $review->assertCurrent());
 file_put_contents($root.'/preview.json', $json);
 $other = new RenderResult($root.'/document.pdf', $root, $root, $result->metadata);
 $reject(fn () => $review->assertCurrent($other));
-foreach ([$root.'/'.$page['path'], $root.'/preview.json', $root.'/document.pdf', $root.'/scene.json', $root.'/bundle.json'] as $file) {
-    unlink($file);
-}
-rmdir($pages);
-foreach (glob($root.'/preview-*') as $failedJob) {
-    foreach (glob($failedJob.'/output/*') ?: [] as $file) {
-        unlink($file);
-    }
-    if (is_dir($failedJob.'/output')) {
-        rmdir($failedJob.'/output');
-    }
-    foreach (glob($failedJob.'/input/*') ?: [] as $file) {
-        unlink($file);
-    }
-    if (is_dir($failedJob.'/input')) {
-        rmdir($failedJob.'/input');
-    }
-    rmdir($failedJob);
-}
-rmdir($root);
-echo "preview identity tests passed (snapshot/tamper only; no native parity)\n";
+// Preserve successful and rejected transport evidence, including enrolled
+// private envelopes. Cleanup is an explicit retention operation, not part of
+// this identity/tamper gate.
+echo "preview identity tests passed (snapshot/tamper only; no native parity); evidence retained at {$root}\n";

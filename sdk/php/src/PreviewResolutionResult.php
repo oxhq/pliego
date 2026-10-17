@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pliego\Php;
 
 use Pliego\Php\Internal\CanonicalJson;
+use Pliego\Php\Internal\PreviewRetentionLock;
 use RuntimeException;
 
 /** A disposable page-resolution receipt; it does not replace or approve the base preview. */
@@ -23,6 +24,11 @@ final readonly class PreviewResolutionResult
     }
 
     private function verifiedCurrentPageBytes(): string
+    {
+        return PreviewRetentionLock::read($this->base->jobPath, fn (): string => $this->verifiedCurrentPageBytesUnlocked());
+    }
+
+    private function verifiedCurrentPageBytesUnlocked(): string
     {
         $this->base->assertCurrent();
         $bytes = PreviewEngine::readReceipt($this->jobPath.'/resolution.json', $this->receiptIdentity);

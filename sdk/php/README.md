@@ -152,6 +152,24 @@ this estimate is not a process-memory ceiling. Large pages can reject at higher
 scales. Base64 responses, source verification and browser decoding use additional
 memory. The viewer bounds its own cache and discards superseded responses.
 
+Expire base previews explicitly with
+`(new Pliego\Php\PreviewRetention)->prune($existingPreviewWorkDirectory, 86400, 604800)`;
+the optional fourth argument enables a dry run. These seconds apply to completed
+and incomplete/failed previews respectively. Cleanup takes an exclusive,
+nonblocking lifecycle lock; active generation and reading hold shared locks, and
+a busy root reports `busy: true` without deleting anything. Read operations open
+existing metadata read-only and do not extend expiry. Retry cleanup on a schedule.
+
+Only new SDK-enrolled preview directories and their separate lifecycle records
+are eligible. Each generation uses a private envelope so its native staging
+siblings remain bound to that enrollment. Completed output is moved atomically
+to the usual `preview-<id>` path; incomplete envelopes expire under the failure
+policy. Legacy previews remain readable without enrollment, including from
+read-only storage, and are skipped by this pruner. Unexpected or linked trees and
+unbound native staging directories are preserved. The pruner never follows source
+document paths or deletes the separate retained generation/PDF. Expired preview
+evidence fails closed; applications choose expiry policy and maintain older trees.
+
 See [ADR 0021](../../docs/pliego/adr/0021-native-preview-resolution.md) for exact
 geometry, budgets and separate same-DPI qualification requirements. This capability
 does not extend the Cairo96 acceptance profile or imply arbitrary-zoom reader parity.

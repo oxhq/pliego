@@ -124,6 +124,17 @@ is not sufficient. Existing `download()` retains its one-shot behavior; it does 
 implicitly deliver a previously reviewed result. Authentication, persisted review
 records, expiry and access control remain application responsibilities.
 
+`PreviewRetention::prune()` and Laravel `pliego:prune --previews-only` provide
+explicit expiry for SDK-enrolled preview jobs under the configured preview root.
+Shared lifecycle locks protect active generation/read snapshots; a concurrent
+prune reports busy and leaves them intact. Reading requires no new writes and does
+not refresh expiry. Legacy unenrolled previews and unbound native staging trees
+remain application-maintained. Preview-only expiry cannot delete the separate
+retained generation or PDF; missing preview evidence still invalidates review.
+New generation envelopes bind native staging siblings to the same enrollment;
+successful output is atomically published at its usual public preview path, and
+abandoned envelopes follow the failure expiry policy.
+
 Storage failure retains native evidence but must not create an application success
 record. Verify durable readback, use unique names and define adapter-specific
 retry/commit/cleanup policy. Local stream success does not establish remote atomicity
@@ -230,7 +241,7 @@ Validate allocations before publication; partial pages cannot become a successfu
 receipt. Set temporary-disk/retention policy, outer deadlines and measured concurrency
 admission. Record preview cost separately from initial HTML rendering and PDF export.
 
-Existing document timing evidence has eight of nine qualified document repeats;
+An earlier document timing campaign recorded eight of nine qualified document repeats;
 two native repeats and one invoice repeat stopped at the accounting gate. Their
 partial populations must not be pooled into successful timing or rerun silently.
 Cold-process hosted measurements are not warm application throughput or cross-platform
