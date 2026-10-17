@@ -67,6 +67,7 @@ jobs:
           python python/check_pliego_release_archive.py --self-test --check-source-assets .
           python python/test_package_pliego_release.py
           python ports/pliego/tests/check_api2_headerless_tables.py --self-test
+          python sdk/laravel/tests/check_production_queue.py --self-test
 
   package:
     name: ${{ matrix.name }}
@@ -444,9 +445,9 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
-          extensions: mbstring, dom, xml, fileinfo, pdo_sqlite, pcntl, zip
+          extensions: mbstring, dom, xml, fileinfo, pdo_sqlite, pcntl, posix, zip
 
-      - name: Prove packaged Linux deadlines, cancellation, storage and queues
+      - name: Prove packaged Linux review, retained storage, deadlines and queues
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -462,7 +463,9 @@ jobs:
           # its app or executing its scripts. SDK classes come from this source.
           composer --no-interaction --no-plugins --no-scripts --working-dir=sdk/php \
             install --prefer-dist --no-progress 2>&1 | tee "$proof/php-install.log"
-          composer --no-interaction --no-plugins --no-scripts --working-dir=tests/pliego/laravel-invoice \
+          # Verified-storage requires installed SDK classes inside consumer/vendor,
+          # not symlinks back to this checkout. Keep the committed dependency lock.
+          COMPOSER_MIRROR_PATH_REPOS=1 composer --no-interaction --no-plugins --no-scripts --working-dir=tests/pliego/laravel-invoice \
             install --prefer-dist --no-progress 2>&1 | tee "$proof/framework-install.log"
           composer --no-interaction --no-plugins --working-dir=tests/pliego/laravel-invoice \
             check-platform-reqs --format=json | tee "$proof/platform-requirements.json"
@@ -470,7 +473,56 @@ jobs:
             audit --format=json | tee "$proof/audit.json"
           cp tests/pliego/laravel-invoice/composer.json "$proof/consumer-composer.json"
           cp tests/pliego/laravel-invoice/composer.lock "$proof/consumer-composer.lock"
+          export PLIEGO_TEST_AUTOLOAD="$PWD/tests/pliego/laravel-invoice/vendor/autoload.php"
+          unset PLIEGO_TEST_SOURCE_ROOT
+          python - <<'PY'
+          from pathlib import Path
+
+          vendor = Path("tests/pliego/laravel-invoice/vendor").resolve(strict=True)
+          for name in ("pliego-php", "pliego-laravel"):
+              package = vendor / "oxhq" / name
+              assert package.is_dir() and not package.is_symlink(), "SDK must be an installed Composer mirror"
+              assert package.resolve(strict=True).is_relative_to(vendor), "SDK escaped installed consumer"
+          PY
           python -m unittest discover -s sdk/php/tests -p test_production_cancellation.py -v
+          native_process_status=0
+          timeout --kill-after=5s 60s php sdk/php/tests/native_process_cancellation_test.php \
+            2>&1 | tee "$proof/native-process-cancellation.log" || native_process_status=$?
+          review_status=0
+          timeout --kill-after=15s 600s php sdk/laravel/tests/production_review_test.php \
+            "$binary" "$proof/laravel-review" "$PWD/ports/pliego/tests/fixtures/text-scene/Ahem.ttf" \
+            2>&1 | tee "$proof/laravel-review.log" || review_status=$?
+          verified_storage_status=1
+          native_retention_status=1
+          if [[ "$review_status" -eq 0 ]]; then
+            verified_storage_status=0
+            timeout --kill-after=5s 180s php sdk/laravel/tests/production_verified_storage_test.php \
+              "$PLIEGO_TEST_AUTOLOAD" "$binary" "$proof/laravel-review/gate.json" "$proof/laravel-verified-storage" \
+              2>&1 | tee "$proof/laravel-verified-storage.log" || verified_storage_status=$?
+            # The native retention fixture deliberately uses this checkout's SDK
+            # source. Reuse the reviewed generation; do not render another PDF.
+            if retention_delivery="$(php -r '
+              require getenv("PLIEGO_TEST_AUTOLOAD");
+              $gate = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR);
+              if ($gate["status"] !== "passed-bounded-functional-gate") { throw new RuntimeException("review gate failed"); }
+              $bytes = Pliego\Php\Internal\CanonicalJson::encodeFrame($gate["generation"]["metadata"], "retained CI result");
+              $stream = fopen($argv[2], "xb");
+              if (! is_resource($stream)) { throw new RuntimeException("fresh retained result required"); }
+              try {
+                if (fwrite($stream, $bytes) !== strlen($bytes)) { throw new RuntimeException("short retained result write"); }
+              } finally { fclose($stream); }
+              echo $gate["generation"]["job"]."/runtime/delivery";
+              ' "$proof/laravel-review/gate.json" "$proof/laravel-review-retention-result.json")"; then
+              native_retention_status=0
+              timeout --kill-after=5s 180s php sdk/php/tests/preview_retention_native_test.php \
+                "$binary" "$proof/native-preview-retention" "$proof/laravel-review-retention-result.json" "$retention_delivery" \
+                2>&1 | tee "$proof/native-preview-retention.log" || native_retention_status=$?
+            fi
+          fi
+          retention_command_status=0
+          PLIEGO_TEST_SOURCE_ROOT="$PWD" timeout --kill-after=5s 60s php sdk/laravel/tests/preview_retention_command_test.php \
+            "$proof/laravel-preview-retention-command" \
+            2>&1 | tee "$proof/laravel-preview-retention-command.log" || retention_command_status=$?
           # The 1s caller test requires an optimized packaged executable: a
           # multi-GB unoptimized debug self-hash is not this deployment recipe.
           deadline_status=0
@@ -491,7 +543,21 @@ jobs:
           timeout --kill-after=15s 200s python sdk/php/tests/check_production_cancellation.py \
             --php "$(command -v php)" --binary "$binary" --output "$proof/caller-cancellation" \
             2>&1 | tee "$proof/caller-cancellation.log" || cancellation_status=$?
-          test "$deadline_status" -eq 0 && test "$storage_status" -eq 0 && test "$queue_status" -eq 0 && test "$cancellation_status" -eq 0
+          contention_status=0
+          supervisor_smoke_status=0
+          timeout --kill-after=5s 20s python sdk/laravel/tests/check_production_queue.py \
+            --cleanup-smoke --output "$proof/queue-supervisor-cleanup" \
+            2>&1 | tee "$proof/queue-supervisor-cleanup.log" || supervisor_smoke_status=$?
+          timeout --kill-after=15s 520s python sdk/laravel/tests/check_production_queue.py \
+            --php "$(command -v php)" --binary "$binary" --autoload "$PLIEGO_TEST_AUTOLOAD" \
+            --output "$proof/laravel-queue-contention" --seconds 480 \
+            2>&1 | tee "$proof/laravel-queue-contention.log" || contention_status=$?
+          # These are native functional and identity gates. Cairo96 acceptance,
+          # human review and publication remain separate decisions.
+          test "$native_process_status" -eq 0 && test "$review_status" -eq 0 && test "$verified_storage_status" -eq 0 \
+            && test "$native_retention_status" -eq 0 && test "$retention_command_status" -eq 0 \
+            && test "$deadline_status" -eq 0 && test "$storage_status" -eq 0 && test "$queue_status" -eq 0 \
+            && test "$cancellation_status" -eq 0 && test "$supervisor_smoke_status" -eq 0 && test "$contention_status" -eq 0
 
       - name: Upload packaged API 2 executable proof
         if: always()

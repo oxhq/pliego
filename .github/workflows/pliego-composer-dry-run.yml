@@ -117,6 +117,8 @@ jobs:
       - name: Run focused PHP package self-test
         run: |
           composer --no-interaction --no-plugins --no-scripts --working-dir=sdk/php install --no-progress
+          # Real filesystem/process locking with a fake preview transport. Native
+          # review and retained-PDF delivery run in the package matrix separately.
           composer --no-interaction --no-plugins --working-dir=sdk/php test
 
       - name: Set up the native preview client test runtime
@@ -391,6 +393,44 @@ jobs:
             ${{ runner.temp }}/pliego-framework-${{ matrix.framework }}/composer.json
             ${{ runner.temp }}/pliego-framework-${{ matrix.framework }}/composer.lock
             ${{ runner.temp }}/pliego-framework-${{ matrix.framework }}/proof/
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-process-cancellation:
+    name: Linux PHP 8.4 process ownership and signal registration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out exact candidate source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Set up the actual PCNTL/POSIX runtime
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          extensions: pcntl, posix
+      - name: Exercise real PHP child ownership and pending alarm registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/native-process-cancellation
+          php --version | tee dist/native-process-cancellation/php-version.txt
+          timeout --kill-after=5s 60s php sdk/php/tests/native_process_cancellation_test.php \
+            | tee dist/native-process-cancellation/unit.json
+          php sdk/laravel/tests/production_queue_contention_test.php --census-selection-controls \
+            | tee dist/native-process-cancellation/census-controls.json
+          php sdk/laravel/tests/production_queue_contention_test.php --pcntl-provider-controls \
+            | tee dist/native-process-cancellation/provider-controls.json
+          echo 'Real PHP child/signal unit checks and pure observer controls; native queue cancellation runs in the package matrix.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain process and signal unit evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: pliego-linux-process-cancellation-${{ github.sha }}
+          path: dist/native-process-cancellation
           if-no-files-found: error
           retention-days: 30
 

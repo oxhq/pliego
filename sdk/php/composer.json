@@ -20,6 +20,8 @@
         "test:doctor": "@php tests/doctor_test.php",
         "test:timings": "@php tests/bridge_timings_test.php",
         "test:cli-output": "@php tests/cli_output_bounds_test.php",
+        "test:preview-retention": "@php tests/preview_retention_test.php",
+        "test:native-process-cancellation": "@php tests/native_process_cancellation_test.php",
         "test:preview": [
             "@php tests/preview_identity_test.php --transport",
             "@php tests/preview_resolution_test.php",
@@ -39,6 +41,7 @@
             "@php tests/retention_test.php",
             "@php tests/doctor_test.php",
             "@test:preview",
+            "@test:preview-retention",
             "@php examples/check-resource-modes.php"
         ]
     }

@@ -49,6 +49,11 @@ if (($argv[1] ?? '') === '--census-selection-controls') {
     echo json_encode(contentionAlarmCensusControls(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
     exit(0);
 }
+if (($argv[1] ?? '') === '--pcntl-provider-controls') {
+    contentionExpect(count($argv) === 2, 'pure provider controls accept no runtime arguments');
+    echo json_encode(contentionPcntlProviderControls(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
+    exit(0);
+}
 
 $autoload = getenv('PLIEGO_TEST_AUTOLOAD');
 require is_string($autoload) && $autoload !== '' ? $autoload : dirname(__DIR__).'/vendor/autoload.php';
@@ -227,6 +232,114 @@ function contentionCase($job): string
     return $command->case;
 }
 
+function contentionMappedPcntlProviders(array $maps): array
+{
+    $providers = [];
+    foreach ($maps as $line) {
+        if (preg_match('~\s(/[^\n]+/pcntl\.so)$~D', $line, $match) === 1) {
+            $providers[$match[1]] = true;
+        }
+    }
+    $paths = array_keys($providers);
+    sort($paths);
+    return $paths;
+}
+
+function contentionPcntlProviderControls(): array
+{
+    $prefix = '7f000000-7f001000 r-xp 00000000 08:01 1234 ';
+    $path = '/private/sdk3f/pcntl/pcntl.so';
+    contentionExpect(contentionMappedPcntlProviders([$prefix.$path, $prefix.$path]) === [$path],
+        'repeated mappings must describe one provider');
+    contentionExpect(contentionMappedPcntlProviders([$prefix.'/usr/lib/php/pcntl.so', $prefix.$path])
+        === [$path, '/usr/lib/php/pcntl.so'], 'distinct mapped providers must remain distinct');
+    foreach (['/tmp/not-pcntl.so', '/tmp/pcntl.so (deleted)', '/tmp/pcntl.so/other', '[heap]'] as $other) {
+        contentionExpect(contentionMappedPcntlProviders([$prefix.$other]) === [],
+            'unqualified provider mapping accepted: '.$other);
+    }
+    contentionExpect(contentionMappedPcntlProviders([]) === [], 'absent mapping is not dynamic-provider proof');
+    return ['schema' => 'pliego.pcntl-provider-selection-controls.v1', 'status' => 'passed',
+        'scope' => 'Pure mapping-path controls only; absence does not prove built-in PCNTL.',
+        'cases' => ['repeated_mapping', 'distinct_providers', 'wrong_basename', 'deleted_mapping',
+            'path_suffix', 'anonymous_mapping', 'no_mapping']];
+}
+
+function contentionPcntlProvider(): array
+{
+    contentionExpect(extension_loaded('pcntl'), 'worker/coordinator requires actual PCNTL');
+    foreach (['pcntl_alarm', 'pcntl_signal', 'pcntl_sigprocmask', 'pcntl_async_signals', 'pcntl_fork'] as $function) {
+        contentionExpect(function_exists($function) && (new ReflectionFunction($function))->getExtensionName() === 'pcntl',
+            'actual PCNTL function missing: '.$function);
+    }
+    $selfMaps = file('/proc/self/maps', FILE_IGNORE_NEW_LINES);
+    contentionExpect(is_array($selfMaps), 'cannot read actual process mappings');
+    $scannedIni = php_ini_scanned_files();
+    $iniPaths = is_string($scannedIni) ? array_values(array_filter(array_map('trim', explode(',', $scannedIni)))) : [];
+    $loadedIni = php_ini_loaded_file();
+    if (is_string($loadedIni) && $loadedIni !== '') { array_unshift($iniPaths, $loadedIni); }
+    $iniFiles = [];
+    foreach (array_unique($iniPaths) as $ini) {
+        contentionExpect(is_file($ini), 'loaded/scanned INI no longer exists');
+        $iniFiles[$ini] = ['bytes' => filesize($ini), 'sha256' => hash_file('sha256', $ini)];
+    }
+    ksort($iniFiles);
+    $explicitProvider = getenv('PLIEGO_TEST_PCNTL_PROVIDER');
+    $explicitIni = getenv('PLIEGO_TEST_PCNTL_INI');
+    $providers = contentionMappedPcntlProviders($selfMaps);
+    contentionExpect(count($providers) <= 1, 'multiple PCNTL provider paths mapped');
+    if (is_string($explicitProvider) && $explicitProvider !== '') {
+        contentionExpect(realpath($explicitProvider) === $explicitProvider && is_file($explicitProvider),
+            'explicit PCNTL provider must be an existing canonical file');
+        contentionExpect($providers === [] || $providers === [$explicitProvider],
+            'explicit PCNTL provider differs from the mapped pcntl.so');
+        $providers = [$explicitProvider];
+    }
+    contentionExpect(count($providers) <= 1, 'multiple PCNTL provider paths mapped');
+    if ($providers !== []) {
+        $path = $providers[0];
+        $mappings = array_values(array_filter($selfMaps, static fn ($line) => str_ends_with($line, ' '.$path)));
+        contentionExpect(is_file($path) && $mappings !== [], 'dynamic PCNTL provider is not actually mapped');
+        $iniPath = null;
+        if (is_string($explicitIni) && $explicitIni !== '') {
+            contentionExpect(isset($iniFiles[$explicitIni]) && file_get_contents($explicitIni) === 'extension='.$path."\n",
+                'explicit PCNTL INI must be scanned/loaded and select the exact provider');
+            $iniPath = $explicitIni;
+        } else {
+            foreach (array_keys($iniFiles) as $ini) {
+                if (file_get_contents($ini) === 'extension='.$path."\n") { $iniPath = $ini; }
+            }
+        }
+        $identity = ['mode' => 'mapped-extension', 'path' => $path,
+            'bytes' => filesize($path), 'sha256' => hash_file('sha256', $path)];
+        return [...$identity, 'identity' => $identity, 'loaded_maps' => $mappings,
+            'ini_path' => $iniPath, 'ini_sha256' => $iniPath === null ? null : $iniFiles[$iniPath]['sha256'],
+            'ini_files' => $iniFiles];
+    }
+    contentionExpect(! (is_string($explicitIni) && $explicitIni !== ''), 'explicit dynamic INI requires mapped provider');
+    // An absent pcntl.so mapping alone does not establish a built-in provider.
+    // Probe this same PHP binary with all INI loading disabled before reservation.
+    $probeCode = <<<'PHP'
+$functions = [];
+foreach (['pcntl_alarm', 'pcntl_signal', 'pcntl_sigprocmask', 'pcntl_async_signals', 'pcntl_fork'] as $name) {
+    $functions[$name] = function_exists($name) && (new ReflectionFunction($name))->getExtensionName() === 'pcntl';
+}
+echo json_encode(['pcntl' => extension_loaded('pcntl'), 'functions' => $functions,
+    'php_binary' => PHP_BINARY, 'php_binary_sha256' => hash_file('sha256', PHP_BINARY), 'php' => PHP_VERSION], JSON_THROW_ON_ERROR);
+PHP;
+    $probe = new Process([PHP_BINARY, '-n', '-r', $probeCode], timeout: 5);
+    $probe->mustRun();
+    $observed = json_decode($probe->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+    contentionExpect($probe->getErrorOutput() === '' && $observed['pcntl'] === true
+        && count($observed['functions']) === 5 && ! in_array(false, $observed['functions'], true)
+        && realpath($observed['php_binary']) === realpath(PHP_BINARY)
+        && $observed['php_binary_sha256'] === hash_file('sha256', PHP_BINARY) && $observed['php'] === PHP_VERSION,
+        'built-in PCNTL must be proven by the exact PHP binary with INI disabled');
+    $identity = ['mode' => 'built-in', 'path' => PHP_BINARY, 'bytes' => filesize(PHP_BINARY),
+        'sha256' => hash_file('sha256', PHP_BINARY)];
+    return [...$identity, 'identity' => $identity, 'loaded_maps' => [], 'ini_path' => null,
+        'ini_sha256' => null, 'ini_files' => $iniFiles, 'without_ini_probe' => $observed];
+}
+
 function contentionWorker(string $root, string $name, string $queue, int $maxJobs): never
 {
     $settings = contentionRead($root.'/settings.json');
@@ -247,24 +360,17 @@ function contentionWorker(string $root, string $name, string $queue, int $maxJob
     }
     $pdo = $app['db']->connection()->getPdo();
     $sqliteVersion = $pdo->query('SELECT sqlite_version()')->fetchColumn();
-    $pcntlFile = '/private/sdk3f/pcntl/pcntl.so';
-    $pcntlIni = '/private/sdk3f/php-ini/50-pliego-pcntl.ini';
+    $pcntlProvider = contentionPcntlProvider();
+    contentionExpect($pcntlProvider['identity'] === $settings['pcntl_provider']['identity'],
+        'worker PCNTL provider differs from the coordinator');
     $scannedIni = php_ini_scanned_files();
-    $selfMaps = file('/proc/self/maps', FILE_IGNORE_NEW_LINES);
-    $pcntlMappings = array_values(array_filter(is_array($selfMaps) ? $selfMaps : [],
-        static fn ($line) => str_ends_with($line, ' '.$pcntlFile)));
-    contentionExpect(extension_loaded('pcntl') && is_file($pcntlFile) && $pcntlMappings !== []
-        && is_string($scannedIni) && in_array($pcntlIni, array_map('trim', explode(',', $scannedIni)), true)
-        && file_get_contents($pcntlIni) === 'extension='.$pcntlFile."\n",
-        'worker must actually map the exact private PCNTL provider and scan its explicit INI');
     contentionJson($root.'/workers/'.$name.'.identity.json', ['pid' => getmypid(), 'name' => $name,
         'queue' => $queue, 'contract' => $settings['contract'], 'pcntl' => extension_loaded('pcntl'),
         'posix' => extension_loaded('posix'), 'pdo_sqlite' => extension_loaded('pdo_sqlite'),
         'pdo_driver' => $pdo->getAttribute(PDO::ATTR_DRIVER_NAME), 'sqlite_version' => $sqliteVersion,
         'framework_version' => Application::VERSION, 'reflection_sources' => $reflectionSources,
         'consumer_autoload_file' => $consumerAutoload, 'consumer_root' => dirname($consumerAutoload, 2),
-        'pcntl_extension' => ['path' => $pcntlFile, 'bytes' => filesize($pcntlFile), 'sha256' => hash_file('sha256', $pcntlFile),
-            'loaded_maps' => $pcntlMappings, 'ini_path' => $pcntlIni, 'ini_sha256' => hash_file('sha256', $pcntlIni)],
+        'pcntl_extension' => $pcntlProvider,
         'php_ini_loaded_file' => php_ini_loaded_file(), 'php_ini_scanned_files' => $scannedIni,
         'php_ini_scan_dir' => getenv('PHP_INI_SCAN_DIR'),
         'php' => PHP_VERSION, 'php_binary' => PHP_BINARY, 'php_binary_sha256' => hash_file('sha256', PHP_BINARY)], true);
@@ -343,6 +449,7 @@ function contentionPrepare(string $root, string $binary): Application
     contentionExpect($app->make(RenderOptions::class)->hostWallMilliseconds === 60000
         && $app['config']->get('pliego.timeout_seconds') === 65, 'native60/SDK65 fixture budgets changed');
     contentionJson($root.'/settings.json', ['binary' => $binary, 'contract' => $contract,
+        'pcntl_provider' => contentionPcntlProvider(),
         'sdk_caller_seconds' => 65, 'native_host_milliseconds' => 60000], true);
     return $app;
 }
