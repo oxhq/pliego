@@ -99,8 +99,17 @@ same-PDF delivery are established separately from raster fidelity.
 
 The development raster selects the floating-point quality pipeline. This preserves
 repeated low-alpha paint accumulation: an analytic 32-overlay fixture rounds to 225,
-where the earlier byte pipeline produced 223. It does not change positioned glyphs
-to compensate for a particular PDF reader's hinting or pixel snapping.
+where the earlier byte pipeline produced 223.
+
+Native glyph painting uses the pinned Cairo reference's nearest-quarter-device-pixel
+origin phase. For each device coordinate, `q(z) = floor(4*z + 0.5)/4`; ties round toward
+positive infinity. At raster scale `s`, the paint-only CSS origin is `q(s*x)/s`,
+`q(s*y)/s`. This changes the native paint transform, not the retained glyph position,
+advance, outline, font instance or text mapping. The canonical scene and exported
+PDF remain unchanged, and PDF text remains selectable. This is a raster origin
+policy, not font hinting or an additional layout/shaping step. Its fidelity claim
+is bounded by ADR 0020's Cairo96 inventory; other rendering DPI require separate
+qualification.
 
 Paint crossing a fractional physical page edge is intersected geometrically before
 rasterization. Multiplying two antialias coverage masks incorrectly reduced opacity at an
@@ -114,7 +123,8 @@ stroke expansion. Complex crossing strokes can reject even when the original sce
 is otherwise valid. These limits do not bound all font outline acquisition or
 inside-page backend processing. Color, bitmap and SVG glyph representations reject
 before outline bounds can establish admission. Ordinary static outline fonts retain
-the original glyph positions and fill/stroke order.
+the original canonical glyph positions and fill/stroke order, with the paint-only
+origin phase applied consistently to outline bounds, clipping and fill/stroke paint.
 
 The original all-reader ordinary-view qualification remains failed. The same frozen ledger PDF produces
 Splash and Cairo glyph-region rasters whose mean absolute RGB difference exceeds

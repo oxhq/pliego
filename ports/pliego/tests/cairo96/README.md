@@ -52,12 +52,20 @@ python ports/pliego/tests/cairo96/accept.py \
   --fixtures NEW_FIXTURE_PACK --manifest-sha256 sha256:MANIFEST_HASH \
   --renderer PLIEGO_EXE --renderer-sha256 sha256:RENDERER_HASH \
   --renderer-source FULL_COMMIT --cairo PDFTOCAIRO_EXE \
-  --pdftotext PDFTOTEXT_EXE --output NEW_ACCEPTANCE_OUTPUT
+  --pdftotext PDFTOTEXT_EXE --output NEW_ACCEPTANCE_OUTPUT \
+  --require-original-whole
 ```
 
 An explicit `--dirty-patch EXACT_GIT_DIFF_HEAD_PATCH` permits a precommit run
 only when it equals the complete current binary Git diff. Untracked source is
 rejected. Such a result records the dirty source and is not release proof.
+
+The native glyph phase correction additionally requires `--require-original-whole`.
+This makes the command fail unless every page also passes the unchanged original
+whole-page limits: MAE 1 and changed fraction 1% above channel difference 24.
+`all_original_whole_passed` records that result separately from the bounded
+17-baseline/76-control contract; `requested_contract_passed` governs the exit code.
+Historical receipts remain valid records of their original failures.
 
 Cairo references are generated directly from the hash-bound PDFs at ordinary
 96 DPI. No arbitrary reference-image argument, resampling or phase adjustment

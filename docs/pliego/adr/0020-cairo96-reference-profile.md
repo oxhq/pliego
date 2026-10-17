@@ -18,6 +18,26 @@ frozen scene/PDF/resource closure, font faces and ordered native PNG pages.
 A passing result applies to that exact binding. Structural replay admission alone
 does not establish reference fidelity.
 
+## Native glyph origin phase
+
+The native paint policy uses nearest-quarter-device-pixel glyph origins:
+`q(z) = floor(4*z + 0.5)/4`, with ties toward positive infinity. At raster scale `s`,
+apply `q(s*x)/s` and `q(s*y)/s` only to the native glyph paint transform and its bounds
+and clipping calculations. Keep canonical glyph positions and advances, font bytes
+and instances, text mappings, scene identity and exported PDF bytes unchanged. PDF
+text remains selectable. Cairo's glyph bitmap placement motivates this phase policy;
+it does not introduce font hinting or qualify other readers or rendering DPI.
+
+A candidate that resolves the historical Cairo whole-page failures must separately
+pass all 17 original whole-page comparisons at 96 DPI: mean absolute RGB error at
+most 1 and changed-pixel fraction at most 0.01, using the unchanged channel difference
+24. It must also pass the bounded baselines and damaged-page controls below. Compare
+the phase policy against retained unphased output without rewriting either set of
+receipts. Bind fresh production-binary results to the exact candidate source and
+complete fixture closure; a cached-library diagnostic alone cannot qualify the
+production candidate. No candidate result or human visual acceptance is inferred
+from the phase policy or its diagnostic evidence.
+
 ## Scope and oracle
 
 The first acceptance inventory contains two Ahem pages, thirteen ledger pages,
@@ -47,9 +67,10 @@ not a reduced passing denominator.
 
 ## Preserved failures and limits
 
-The original direct whole-page comparison remains failed: Splash failed 17 of 17
-pages and Cairo failed 11 of 17 ledger whole-page checks. Preserve those reports,
-rasters and thresholds. This separate reference profile does not turn them into
+The original direct whole-page receipts remain failed: Splash failed 17 of 17
+pages; Cairo failed 11 ledger pages within the 17-page inventory. Preserve those
+reports, rasters and thresholds. A later candidate's fresh result does not relabel
+the original failures. This separate reference profile does not turn them into
 passes. The old per-paint diagnostic's 17/17 and 76/76 results also remain diagnostic
 receipts; fresh acceptance must run under this approved contract.
 

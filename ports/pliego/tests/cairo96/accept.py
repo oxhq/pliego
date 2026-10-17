@@ -95,6 +95,8 @@ def main():
     parser.add_argument("--pdftotext", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dirty-patch", type=Path)
+    parser.add_argument("--require-original-whole", action="store_true",
+                        help="also require all 17 unchanged original whole-page limits")
     args = parser.parse_args()
     require(not args.output.exists() and args.output.parent.is_dir(), "fresh output required")
     profile = load(HERE / "profile.json")
@@ -190,9 +192,12 @@ def main():
     baselines_passed = all(page["baseline"]["passed"] for case in results for page in case["pages"])
     controls_passed = all(control["discrimination_demonstrated"] and control["changed_pixels"] > 0 for control in all_controls)
     inventory_passed = counts == REQUIRED_CONTROLS and len(all_controls) == 76
+    original_whole_passed = all(page["baseline"]["retained_old_whole_passed"]
+                                for case in results for page in case["pages"])
     require(source_provenance(REPO, args.dirty_patch) == provenance, "source changed during acceptance")
     require(sha(args.renderer) == args.renderer_sha256 and sha(args.cairo) == profile["reader"]["sha256"], "tool changed during acceptance")
     passed = baselines_passed and controls_passed and inventory_passed
+    requested_passed = passed and (not args.require_original_whole or original_whole_passed)
     report = {"schema": "pliego.cairo96-acceptance-result", "version": 1, "bounded_contract_passed": passed,
               "scope": profile["success_contract"], "source": provenance, "engine": engine,
               "fixture_manifest_sha256": args.manifest_sha256, "profile_sha256": sha(HERE / "profile.json"),
@@ -203,9 +208,12 @@ def main():
               "reader_version_stdout": cairo_version.stdout.decode(), "reader_version_stderr": cairo_version.stderr.decode(),
               "all_baselines_passed": baselines_passed, "all_controls_passed": controls_passed,
               "control_inventory_passed": inventory_passed, "control_inventory": counts, "cases": results}
+    report.update({"original_whole_required": args.require_original_whole,
+                   "all_original_whole_passed": original_whole_passed,
+                   "requested_contract_passed": requested_passed})
     save(args.output / "result.json", report)
-    print("bounded Cairo96 contract passed" if passed else "bounded Cairo96 contract failed")
-    raise SystemExit(0 if passed else 1)
+    print("requested Cairo96 contract passed" if requested_passed else "requested Cairo96 contract failed")
+    raise SystemExit(0 if requested_passed else 1)
 
 
 if __name__ == "__main__":

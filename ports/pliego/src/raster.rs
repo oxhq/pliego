@@ -544,6 +544,7 @@ fn render_page_png<'font, 'image>(
         f64::from(width),
         f64::from(height),
     ));
+    let raster_scale = resolution.map_or(1, |resolution| resolution.scale);
     if let Some(resolution) = resolution {
         // Geometry, clipping, glyph sizes/strokes and image paint transforms remain
         // in the retained logical coordinate system. Apply the native scale once.
@@ -586,8 +587,14 @@ fn render_page_png<'font, 'image>(
                     .map(|glyph| {
                         Ok(Glyph {
                             id: glyph.id,
-                            x: raster_value(glyph.x, "glyph.x")?,
-                            y: raster_value(glyph.y, "glyph.y")?,
+                            x: raster_value(
+                                glyph_raster_origin(glyph.x, raster_scale),
+                                "glyph.x",
+                            )?,
+                            y: raster_value(
+                                glyph_raster_origin(glyph.y, raster_scale),
+                                "glyph.y",
+                            )?,
                         })
                     })
                     .collect::<Result<Vec<_>, RasterError>>()?;
@@ -1766,6 +1773,15 @@ fn raster_dimension(value: f64, width: f64, height: f64) -> Result<u16, RasterEr
     }
 }
 
+/// The Cairo reference paints unhinted glyphs at the nearest quarter device pixel.
+/// Its PHASE/POSITION split rounds ties toward positive infinity, including for
+/// negative origins. Apply that paint phase before f32 conversion and bounds/
+/// clipping inspection; canonical scene positions and PDF text remain unchanged.
+fn glyph_raster_origin(value: f64, scale: u32) -> f64 {
+    let scale = f64::from(scale);
+    (4.0 * (value * scale + 0.125)).floor() / (4.0 * scale)
+}
+
 fn raster_value(value: f64, field: &'static str) -> Result<f32, RasterError> {
     if value.is_finite() && value >= f64::from(f32::MIN) && value <= f64::from(f32::MAX) {
         Ok(value as f32)
@@ -1820,6 +1836,38 @@ mod quality_tests {
                 "actual={actual}, expected={expected}"
             );
         }
+    }
+
+    #[test]
+    fn glyph_phase_uses_device_quarters_and_positive_ties() {
+        // Independently enumerated Cairo PHASE/POSITION boundary values. In
+        // particular, a negative halfway origin must not round away from zero.
+        let cases = [
+            (-0.376, -0.5),
+            (-0.375, -0.25),
+            (-0.374, -0.25),
+            (-0.126, -0.25),
+            (-0.125, 0.0),
+            (-0.124, 0.0),
+            (0.124, 0.0),
+            (0.125, 0.25),
+            (0.126, 0.25),
+            (0.374, 0.25),
+            (0.375, 0.5),
+            (0.376, 0.5),
+            (4096.125, 4096.25),
+        ];
+        for scale in 1..=4 {
+            for (device_origin, expected_device_origin) in cases {
+                assert_eq!(
+                    glyph_raster_origin(device_origin / f64::from(scale), scale),
+                    expected_device_origin / f64::from(scale),
+                    "device_origin={device_origin}, scale={scale}"
+                );
+            }
+        }
+        assert_eq!(glyph_raster_origin(0.1, 1), 0.0);
+        assert_eq!(glyph_raster_origin(0.1, 3), 1.0 / 12.0);
     }
 
     #[test]
@@ -2306,6 +2354,209 @@ mod quality_tests {
         near(pixel(&image, 2, 1), [191.25, 191.25, 191.25, 255.0]);
         near(pixel(&image, 1, 3), [127.5, 127.5, 127.5, 255.0]);
         near(pixel(&image, 2, 3), [223.125, 223.125, 223.125, 255.0]);
+    }
+
+    #[test]
+    fn glyph_phase_clips_scaled_ahem_without_mutating_scene() {
+        const AHEM: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/text-scene/Ahem.ttf"
+        ));
+        let face = ttf_parser::Face::parse(AHEM, 0).unwrap();
+        let id = face.glyph_index('R').unwrap();
+        let bounds = face.glyph_bounding_box(id).unwrap();
+        assert_eq!(face.units_per_em(), 1000);
+        assert_eq!(
+            (bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max),
+            (0, -200, 1000, 800)
+        );
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Text {
+                text: "R".into(),
+                font: "ahem".into(),
+                font_size: 4.0,
+                color: Color::default(),
+                glyphs: vec![SceneGlyph {
+                    id: u32::from(id.0),
+                    x: 0.12,
+                    y: 3.2,
+                    advance: 4.0,
+                    text_range: Some(Utf8Range { start: 0, end: 1 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let retained = scene.clone();
+        // The 4px Ahem square starts at device x=[0,.25,.25,.5] and
+        // device y=[.05,.1,-.1,-.05]. Physical page edges are never phased.
+        // These independent rectangle-area coverages exercise both the glyph
+        // phase and the fractional right/bottom page clipping at each scale.
+        let cases = [
+            (1, 3, 4, 1.0, 0.95, 0.25, 0.5),
+            (2, 5, 7, 0.75, 0.9, 0.5, 1.0),
+            (3, 7, 11, 0.75, 1.0, 0.75, 0.5),
+            (4, 9, 14, 0.5, 1.0, 1.0, 1.0),
+        ];
+        for (scale, width, height, left, top, right, bottom) in cases {
+            let png = render_page_png_with_images_at_resolution(
+                &scene,
+                0,
+                RasterPageResolution {
+                    scale,
+                    width,
+                    height,
+                },
+                |_| {
+                    Some(RasterFontResource {
+                        bytes: AHEM,
+                        face_index: 0,
+                        variations: &[],
+                        synthetic_bold: false,
+                    })
+                },
+                |_| None,
+            )
+            .unwrap();
+            let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+            let gray = |coverage: f64| {
+                let value = 255.0 * (1.0 - coverage);
+                [value, value, value, 255.0]
+            };
+            near(pixel(&image, 0, 0), gray(left * top));
+            near(pixel(&image, 0, 1), gray(left));
+            near(pixel(&image, usize::from(width - 1), 1), gray(right));
+            near(
+                pixel(&image, usize::from(width - 1), usize::from(height - 1)),
+                gray(right * bottom),
+            );
+            assert_eq!(scene, retained);
+        }
+    }
+
+    #[test]
+    fn glyph_phase_is_shared_by_clipped_synthetic_fill_and_stroke() {
+        const AHEM: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/text-scene/Ahem.ttf"
+        ));
+        let face = ttf_parser::Face::parse(AHEM, 0).unwrap();
+        let id = face.glyph_index('R').unwrap().0;
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 2.25,
+                height: 3.5,
+            },
+            operations: vec![Operation::Text {
+                text: "R".into(),
+                font: "ahem".into(),
+                font_size: 4.0,
+                color: Color {
+                    a: 0.5,
+                    ..Color::default()
+                },
+                glyphs: vec![SceneGlyph {
+                    id: u32::from(id),
+                    x: 0.13,
+                    y: 3.2,
+                    advance: 4.0,
+                    text_range: Some(Utf8Range { start: 0, end: 1 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let retained = scene.clone();
+        let mut phased_scene = scene.clone();
+        let Operation::Text { glyphs, .. } = &mut phased_scene.pages[0].operations[0] else {
+            unreachable!();
+        };
+        // Source-derived quarter-pixel origins, authored independently of the
+        // helper under test. Both the fill and expanded stroke cross the page.
+        glyphs[0].x = 0.25;
+        glyphs[0].y = 3.25;
+        let render = |scene: &DocumentScene| {
+            render_first_page_png(scene, |_| {
+                Some(RasterFontResource {
+                    bytes: AHEM,
+                    face_index: 0,
+                    variations: &[],
+                    synthetic_bold: true,
+                })
+            })
+            .unwrap()
+        };
+        let png = render(&scene);
+        assert_eq!(png, render(&phased_scene));
+        let image = Pixmap::from_png(Cursor::new(png)).unwrap();
+        near(pixel(&image, 1, 1), [127.5, 127.5, 127.5, 255.0]);
+        assert_eq!(scene, retained);
+    }
+
+    #[test]
+    fn glyph_phase_clips_nondefault_variable_outline_from_the_same_origin() {
+        const MATCHING: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/wpt/tests/css/css-fonts/matching/resources/variabletest_matching.ttf"
+        ));
+        let variations = [RasterFontVariation {
+            tag: u32::from_be_bytes(*b"wdth"),
+            value: 125.0,
+        }];
+        let scene = DocumentScene::new(Page {
+            size: Size {
+                width: 149.5,
+                height: 45.5,
+            },
+            operations: vec![Operation::Text {
+                text: "M".into(),
+                font: "matching".into(),
+                font_size: 100.0,
+                color: Color {
+                    a: 0.5,
+                    ..Color::default()
+                },
+                glyphs: vec![SceneGlyph {
+                    id: 2,
+                    x: 10.13,
+                    y: 100.1,
+                    advance: 0.0,
+                    text_range: Some(Utf8Range { start: 0, end: 1 }),
+                }],
+                meta: OperationMeta::default(),
+            }],
+        });
+        let retained = scene.clone();
+        let render = |variations: &[RasterFontVariation]| {
+            render_first_page_png(&scene, |_| {
+                Some(RasterFontResource {
+                    bytes: MATCHING,
+                    face_index: 0,
+                    variations,
+                    synthetic_bold: false,
+                })
+            })
+            .unwrap()
+        };
+        let image = Pixmap::from_png(Cursor::new(render(&variations))).unwrap();
+        // Independent glyf/gvar/avar decode: at wdth125 the rectangle is
+        // x0..140/y-70..-52.5 at 100px. Quarter-phase origins (10.25,100)
+        // put it at x10.25..150.25/y30..47.5 before physical-page clipping.
+        for (x, y, gray) in [
+            (10, 35, 159.375),
+            (100, 29, 255.0),
+            (100, 30, 127.5),
+            (149, 35, 191.25),
+            (100, 45, 191.25),
+            (149, 45, 223.125),
+        ] {
+            near(pixel(&image, x, y), [gray, gray, gray, 255.0]);
+        }
+        let default = Pixmap::from_png(Cursor::new(render(&[]))).unwrap();
+        assert_eq!(pixel(&default, 149, 35), &[255, 255, 255, 255]);
+        assert_eq!(scene, retained);
     }
 
     #[test]
