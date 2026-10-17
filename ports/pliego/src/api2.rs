@@ -299,7 +299,7 @@ fn current_binary_sha256() -> Result<String, InvocationError> {
         InvocationError::framing(format!("cannot read current executable: {error}"))
     })?;
     let mut hasher = Sha256::new();
-    let mut chunk = [0_u8; 64 * 1024];
+    let mut chunk = vec![0_u8; 1024 * 1024];
     loop {
         let read = executable.read(&mut chunk).map_err(|error| {
             InvocationError::framing(format!("cannot hash current executable: {error}"))
