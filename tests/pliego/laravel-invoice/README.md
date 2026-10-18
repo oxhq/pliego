@@ -1,6 +1,6 @@
 # Pliego Laravel invoice fixture
 
-This pinned Laravel 13.22.0 application exercises the Blade-to-Pliego integration
+This pinned Laravel 13.30.0 application exercises the Blade-to-Pliego integration
 without Node, Chromium, or Java.
 
 ```sh
