@@ -9,7 +9,7 @@
             "type": "path",
             "url": "../../../sdk/php",
             "options": {
-                "symlink": true,
+                "symlink": false,
                 "versions": {
                     "oxhq/pliego-php": "0.4.0"
                 }
@@ -19,7 +19,7 @@
             "type": "path",
             "url": "../../../sdk/laravel",
             "options": {
-                "symlink": true,
+                "symlink": false,
                 "versions": {
                     "oxhq/pliego-laravel": "0.4.0"
                 }

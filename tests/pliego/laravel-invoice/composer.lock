@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5946f63c1db1cbdfb79fe048176f8448",
+    "content-hash": "e113ae2d176056b14aaff5481cb90f84",
     "packages": [
         {
             "name": "brick/math",
@@ -2422,7 +2422,7 @@
             "dist": {
                 "type": "path",
                 "url": "../../../sdk/laravel",
-                "reference": "df0039b597ec461666c6a42432c4c837eb3c6932"
+                "reference": "8d8a44c4f334bf85855f6e0c9720998461b32760"
             },
             "require": {
                 "illuminate/console": "^12.0 || ^13.0",
@@ -2495,7 +2495,7 @@
             ],
             "description": "Laravel integration for native Pliego document rendering",
             "transport-options": {
-                "symlink": true,
+                "symlink": false,
                 "relative": true
             }
         },
@@ -2505,7 +2505,7 @@
             "dist": {
                 "type": "path",
                 "url": "../../../sdk/php",
-                "reference": "1df6f084f01f61144591c033ffe0b5eec4114999"
+                "reference": "72f3e1f00de48feae3f52920c50a8be0d7409c8f"
             },
             "require": {
                 "php": "^8.3",
@@ -2576,7 +2576,7 @@
             ],
             "description": "PHP client for deterministic one-shot Pliego document rendering",
             "transport-options": {
-                "symlink": true,
+                "symlink": false,
                 "relative": true
             }
         },

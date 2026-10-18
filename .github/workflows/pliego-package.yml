@@ -67,6 +67,7 @@ jobs:
           python python/check_pliego_release_archive.py --self-test --check-source-assets .
           python python/test_package_pliego_release.py
           python python/test_pliego_native_publication_workflow.py
+          python python/test_pliego_consumer_install.py
           python ports/pliego/tests/check_api2_headerless_tables.py --self-test
           python sdk/laravel/tests/check_production_queue.py --self-test
 
@@ -437,7 +438,7 @@ jobs:
           php --version | tee "$proof/php-version.txt"
           composer --version | tee "$proof/composer-version.txt"
           # Resolve the existing pinned full-framework fixture without booting
-          # its app or executing its scripts. SDK classes come from this source.
+          # its app or executing its scripts. The consumer uses physical SDK copies.
           composer --no-interaction --no-plugins --no-scripts --working-dir=sdk/php \
             install --prefer-dist --no-progress 2>&1 | tee "$proof/php-install.log"
           # Verified-storage requires installed SDK classes inside consumer/vendor,
@@ -461,6 +462,9 @@ jobs:
               assert package.is_dir() and not package.is_symlink(), "SDK must be an installed Composer mirror"
               assert package.resolve(strict=True).is_relative_to(vendor), "SDK escaped installed consumer"
           PY
+          python python/check_pliego_consumer_install.py \
+            --consumer tests/pliego/laravel-invoice --source-root "$PWD" --php "$(command -v php)" \
+            | tee "$proof/installed-sdk-identity.json"
           python -m unittest discover -s sdk/php/tests -p test_production_cancellation.py -v
           native_process_status=0
           timeout --kill-after=5s 60s php sdk/php/tests/native_process_cancellation_test.php \
