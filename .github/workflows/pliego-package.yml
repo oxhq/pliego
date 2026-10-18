@@ -66,6 +66,7 @@ jobs:
           python python/check_pliego_version.py --self-test
           python python/check_pliego_release_archive.py --self-test --check-source-assets .
           python python/test_package_pliego_release.py
+          python python/test_pliego_native_publication_workflow.py
           python ports/pliego/tests/check_api2_headerless_tables.py --self-test
           python sdk/laravel/tests/check_production_queue.py --self-test
 
@@ -182,53 +183,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # libtest accepts multiple filters as a union. Keep Cargo's runtime
+          # environment while avoiding a build/list/run pair for every group.
+          test_filters=(session::tests:: api2::artifacts::tests:: render_supervisor::tests::)
           selected_tests="$({
             cargo test -p pliego --bin pliego --locked --profile checked-release \
-              session::tests:: -- --list --skip document_session::tests::
+              -- "${test_filters[@]}" --list --skip document_session::tests::
           } | awk 'sub(/: test$/, "") { print }')"
-          native_test_count="$(printf '%s\n' "$selected_tests" | awk '/^session::tests::/ { count++ } END { print count + 0 }')"
-          if [[ "$native_test_count" -lt 1 ]]; then
-            echo '::error::No native session::tests:: publication tests were selected.'
-            exit 1
-          fi
-          unexpected_tests="$(printf '%s\n' "$selected_tests" | awk 'NF && $0 !~ /^session::tests::/ { print }')"
+          for prefix in "${test_filters[@]}"; do
+            test_count="$(printf '%s\n' "$selected_tests" | awk -v prefix="$prefix" 'index($0, prefix) == 1 { count++ } END { print count + 0 }')"
+            if [[ "$test_count" -lt 1 ]]; then
+              echo "::error::No native publication tests were selected for $prefix."
+              exit 1
+            fi
+            printf 'Selected %s tests from %s\n' "$test_count" "$prefix"
+          done
+          unexpected_tests="$(printf '%s\n' "$selected_tests" | awk 'NF && $0 !~ /^(session::tests::|api2::artifacts::tests::|render_supervisor::tests::)/ { print }')"
           if [[ -n "$unexpected_tests" ]]; then
-            echo '::error::The native publication filter selected tests outside session::tests::.'
+            echo '::error::The native publication filters selected tests outside the three required groups.'
             printf '%s\n' "$unexpected_tests"
             exit 1
           fi
           cargo test -p pliego --bin pliego --locked --profile checked-release \
-            session::tests:: -- --skip document_session::tests::
-          api2_artifact_tests="$(cargo test -p pliego --bin pliego --locked --profile checked-release \
-            api2::artifacts::tests:: -- --list | awk 'sub(/: test$/, "") { print }')"
-          api2_artifact_test_count="$(printf '%s\n' "$api2_artifact_tests" | awk '/^api2::artifacts::tests::/ { count++ } END { print count + 0 }')"
-          if [[ "$api2_artifact_test_count" -lt 1 ]]; then
-            echo '::error::No canonical-scene PDF authority tests were selected.'
-            exit 1
-          fi
-          unexpected_api2_artifact_tests="$(printf '%s\n' "$api2_artifact_tests" | awk 'NF && $0 !~ /^api2::artifacts::tests::/ { print }')"
-          if [[ -n "$unexpected_api2_artifact_tests" ]]; then
-            echo '::error::The API 2 artifact filter selected tests outside api2::artifacts::tests::.'
-            printf '%s\n' "$unexpected_api2_artifact_tests"
-            exit 1
-          fi
-          cargo test -p pliego --bin pliego --locked --profile checked-release \
-            api2::artifacts::tests::
-          supervisor_tests="$(cargo test -p pliego --bin pliego --locked --profile checked-release \
-            render_supervisor::tests:: -- --list | awk 'sub(/: test$/, "") { print }')"
-          supervisor_test_count="$(printf '%s\n' "$supervisor_tests" | awk '/^render_supervisor::tests::/ { count++ } END { print count + 0 }')"
-          if [[ "$supervisor_test_count" -lt 1 ]]; then
-            echo '::error::No render_supervisor::tests:: tests were selected.'
-            exit 1
-          fi
-          unexpected_supervisor_tests="$(printf '%s\n' "$supervisor_tests" | awk 'NF && $0 !~ /^render_supervisor::tests::/ { print }')"
-          if [[ -n "$unexpected_supervisor_tests" ]]; then
-            echo '::error::The render-supervisor filter selected tests outside render_supervisor::tests::.'
-            printf '%s\n' "$unexpected_supervisor_tests"
-            exit 1
-          fi
-          cargo test -p pliego --bin pliego --locked --profile checked-release \
-            render_supervisor::tests::
+            -- "${test_filters[@]}" --skip document_session::tests::
 
       - name: Package and smoke-test Unix bundle
         if: runner.os != 'Windows'
