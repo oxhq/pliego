@@ -31,3 +31,15 @@ check serialization behavior; they do not establish PDF/UA-2 conformance.
 The namespace dictionary uses the exact identifier `http://iso.org/pdf2/ssn`
 from ISO 32000-2 / WTPDF, rather than the different HTTPS/www identifier emitted
 by the pinned pdf-writer helper. Namespace identifiers are not URL aliases.
+
+The explicit `Metadata::pdf_ua_identification(PdfUaIdentification::Ua2_2024)`
+declaration writes PDF/UA identification part 2 / revision 2024 and enables
+`DisplayDocTitle`. It rejects incompatible PDF version, tagging, tag tree, XMP,
+title/language and known invalid text mappings before returning a PDF. Metadata
+strings must contain XML 1.0 characters; the raw XMP language token is restricted
+to a safe vocabulary. Mandatory `.notdef` and Unicode errors are retained even
+without a configured validator, and reject only this explicit declaration.
+Ordinary metadata and tagged PDF 2.0 do not request it. These mechanical guards
+are not a complete PDF/UA-2 validator and cannot establish authorial correctness;
+the declaration remains the caller's responsibility. No PDF/UA-1 validator is
+used as a substitute.

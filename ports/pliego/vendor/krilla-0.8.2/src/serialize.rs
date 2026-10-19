@@ -258,6 +258,9 @@ pub(crate) struct SerializeContext {
     /// All validation errors that are collected as part of the export process
     /// alongside the validators that raised the error.
     validation_errors: Vec<(ValidationError, Validators)>,
+    /// Retain the first mandatory text failure even without the UA-1 validator.
+    /// They only reject output when metadata explicitly requests PDF/UA-2.
+    pdf_ua2_text_errors: Vec<ValidationError>,
     /// Settings used for serialization.
     serialize_settings: Arc<SerializeSettings>,
     /// Settings used for all PDF object chunks.
@@ -302,6 +305,7 @@ impl SerializeContext {
             page_infos: vec![],
             location: None,
             validation_errors: vec![],
+            pdf_ua2_text_errors: vec![],
             serialize_settings: Arc::new(serialize_settings),
             chunk_settings,
             limits: Limits::new(),
@@ -466,6 +470,11 @@ impl SerializeContext {
         // and when serializing the parent tree map we need to know the refs of the annotations
         self.serialize_tag_tree(&mut chunk_container)?;
 
+        if chunk_container.metadata.as_ref().is_some_and(|m| m.pdf_ua_identification.is_some())
+            && !self.pdf_ua2_text_errors.is_empty() {
+            return Err(KrillaError::PdfUa2Text(std::mem::take(&mut self.pdf_ua2_text_errors)));
+        }
+
         // Create the final PDF.
         let pdf = chunk_container.finish(&mut self)?;
         self.register_limits(pdf.limits());
@@ -501,6 +510,11 @@ impl SerializeContext {
 /// Various registration methods.
 impl SerializeContext {
     pub(crate) fn register_validation_error(&mut self, error: ValidationError) {
+        if self.pdf_ua2_text_errors.is_empty() && matches!(&error, ValidationError::ContainsNotDefGlyph(_, _, _)
+            | ValidationError::NoCodepointMapping(_, _, _)
+            | ValidationError::InvalidCodepointMapping(_, _, _, _)) {
+            self.pdf_ua2_text_errors.push(error.clone());
+        }
         if let Some(validators) = self.serialize_settings().validators().prohibits(&error) {
             self.validation_errors.push((error, validators))
         }

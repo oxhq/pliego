@@ -419,9 +419,33 @@
       "path": "src/serialize.rs",
       "original_bytes": 42001,
       "original_sha256": "4f2c439dbd20006eea112e056b2f1a5ba98a1ede9227a45f66a6df46fb1a07e8",
-      "patched_bytes": 42295,
-      "patched_sha256": "d802b7fa944ad0dd80ae59b5b2b1168ec52cbeca6d1753bf4cb54aeb723af7b6",
-      "reason": "Use exact PDF 2.0 namespace identifier http://iso.org/pdf2/ssn from WTPDF/ISO32000-2, instead of the different HTTPS/www identifier in the pdf-writer0.15 helper."
+      "patched_bytes": 43107,
+      "patched_sha256": "b83e5840c4a26d4271b09b089b054537df9e7e8529e25e617017c8cb50f2f8eb",
+      "reason": "Use the exact PDF 2.0 standard namespace identifier and retain mandatory .notdef/Unicode text errors only as hard failures for the explicit PDF/UA-2 metadata declaration, without enabling the PDF/UA-1 validator."
+    },
+    {
+      "path": "src/interchange/metadata.rs",
+      "original_bytes": 16001,
+      "original_sha256": "14fab986f2436a4275e7cca13e065763b14b938ae180632294455ad0199380ec",
+      "patched_bytes": 23889,
+      "patched_sha256": "b0fab0c73b67745b6b918a8bde670635aafa64f8971bb80ee31337ab2067bd8d",
+      "reason": "Add a typed, explicit PDF/UA-2:2024 identification declaration (part=2, rev=2024), XML 1.0 character checks for every metadata string and safe raw language-token checks; no implicit declaration or complete-conformance validator."
+    },
+    {
+      "path": "src/chunk_container.rs",
+      "original_bytes": 18681,
+      "original_sha256": "7317162f659d7c756ee170146d360e2c757cef953dc5a2a62f32daea90fc0c3f",
+      "patched_bytes": 20055,
+      "patched_sha256": "484832034cbcbeeb7e378eaae5e35ebc3aab72908a3df4088c0c81030423573f",
+      "reason": "Require PDF 2.0, enabled tagging, an actual structure tree, XMP, nonempty title/language and no UA-1 validator before explicit UA-2 identification; emit DisplayDocTitle only with that declaration or an existing validator requirement."
+    },
+    {
+      "path": "src/error.rs",
+      "original_bytes": 6046,
+      "original_sha256": "656b260bd99d250535099f17f2db8e6e6135e72c74fb6dff304371db9f646be5",
+      "patched_bytes": 6660,
+      "patched_sha256": "71df0b6d0be5864255fcbd5fef0213330cb9a6c875f33872b68b854bf65c7c04",
+      "reason": "Expose errors for incompatible explicit conformance declarations and mandatory PDF/UA-2 text failures, without claiming complete validation."
     }
   ]
 }

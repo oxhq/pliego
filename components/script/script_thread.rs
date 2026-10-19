@@ -70,6 +70,7 @@ use layout_api::{
     FragmentType, LayoutConfig, LayoutDebugLink, LayoutDebugSnapshot, LayoutFactory, RestyleReason,
     ScriptThreadFactory, combine_id_with_fragment_type,
 };
+use markup5ever::{LocalName, ns};
 use media::WindowGLContext;
 use metrics::MAX_TASK_NS;
 use net_traits::image_cache::{ImageCache, ImageCacheFactory, ImageCacheResponseMessage};
@@ -872,8 +873,227 @@ struct LayoutDebugSnapshotWithLinks<'a> {
     #[serde(flatten)]
     snapshot: &'a LayoutDebugSnapshot,
     links: &'a [LayoutDebugLink],
+    author_semantics: LayoutDebugAuthorSemantics,
 }
 
+// Private retained transport only: node ordinals are stable logical IDs, while
+// fragment tags are capture-local joins and must never enter public semantics.
+#[derive(Serialize)]
+struct LayoutDebugAuthorSemantics {
+    version: u32,
+    title: String,
+    language: String,
+    nodes: Vec<LayoutDebugSemanticNode>,
+    unsupported: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+struct LayoutDebugSemanticNode {
+    id: u32,
+    role: &'static str,
+    level: u8,
+    fragment_tags: Vec<u64>,
+}
+
+fn has_unsupported_author_semantics(element: &Element, inspected: &mut usize) -> bool {
+    for attribute in element.attrs().borrow().iter() {
+        *inspected += 1;
+        if *inspected > 262_144 || attribute.name().len() > 8_192 {
+            return true;
+        }
+        if has_unsupported_semantic_attribute(attribute.name().as_ref()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_unsupported_semantic_attribute(name: &str) -> bool {
+    // Initial H/P content permits only neutral styling/identity and inherited
+    // language. Other author attributes need an explicit semantic adapter.
+    !(matches!(name, "class" | "id" | "style" | "lang") || name.starts_with("data-"))
+}
+
+#[cfg(test)]
+mod author_semantic_override_tests {
+    use super::has_unsupported_semantic_attribute;
+
+    #[test]
+    fn author_accessibility_overrides_cannot_be_dropped() {
+        for name in [
+            "aria-label",
+            "aria-labelledby",
+            "aria-describedby",
+            "aria-level",
+            "aria-owns",
+            "aria-any-future-name",
+            "role",
+            "aria-hidden",
+            "dir",
+            "inert",
+            "hidden",
+            "contenteditable",
+            "tabindex",
+        ] {
+            assert!(has_unsupported_semantic_attribute(name), "{name}");
+        }
+        for name in ["class", "id", "style", "lang", "data-test"] {
+            assert!(!has_unsupported_semantic_attribute(name), "{name}");
+        }
+    }
+}
+
+fn retained_author_semantics(
+    document: &Document,
+    fragment_tags: &FxHashSet<u64>,
+) -> LayoutDebugAuthorSemantics {
+    let mut result = LayoutDebugAuthorSemantics {
+        version: 1,
+        title: document.Title().to_string(),
+        language: document
+            .GetDocumentElement()
+            .and_then(|element| element.get_attribute_string_value(&LocalName::from("lang")))
+            .unwrap_or_default(),
+        nodes: Vec::new(),
+        unsupported: Vec::new(),
+    };
+    if result.title.len() > 8192 || result.language.len() > 63 {
+        result.title.clear();
+        result.language.clear();
+        result.unsupported.push("semantic metadata budget");
+        return result;
+    }
+    let mut inspected = 0usize;
+    for node in document
+        .upcast::<Node>()
+        .traverse_preorder(ShadowIncluding::Yes)
+    {
+        inspected += 1;
+        if inspected > 262_144 || result.nodes.len() >= 16_384 {
+            result.unsupported.push("semantic DOM budget");
+            break;
+        }
+        if node.containing_shadow_root().is_some() {
+            result
+                .unsupported
+                .push("shadow/composed semantic order is not implemented");
+            break;
+        }
+        let Some(element) = node.downcast::<Element>() else {
+            continue;
+        };
+        if *element.namespace() != ns!(html) {
+            result
+                .unsupported
+                .push("non-HTML author semantics is not implemented");
+            continue;
+        }
+        let name = element.local_name().to_string();
+        // Closed initial author vocabulary: unknown structure must not be
+        // flattened into P/Hn merely because its painted text has an owner.
+        if !matches!(
+            name.as_str(),
+            "html"
+                | "head"
+                | "meta"
+                | "title"
+                | "style"
+                | "link"
+                | "script"
+                | "body"
+                | "div"
+                | "span"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "p"
+        ) {
+            result
+                .unsupported
+                .push("author structure outside headings and paragraphs is not implemented");
+            continue;
+        }
+        let role = match name.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
+            "p" => "paragraph",
+            _ => continue,
+        };
+        // Inherited overrides can change meaning even when the heading or
+        // paragraph itself has no attributes. Never silently discard them.
+        let mut inherited_override = false;
+        for (depth, ancestor) in element.upcast::<Node>().ancestors().take(129).enumerate() {
+            inspected += 1;
+            if depth >= 128 || inspected > 262_144 {
+                result.unsupported.push("semantic DOM budget");
+                return result;
+            }
+            if let Some(ancestor) = ancestor.downcast::<Element>() {
+                if has_unsupported_author_semantics(ancestor, &mut inspected)
+                    || ancestor
+                        .get_attribute_string_value(&LocalName::from("lang"))
+                        .is_some_and(|language| language != result.language)
+                {
+                    inherited_override = true;
+                    break;
+                }
+            }
+        }
+        if inherited_override {
+            result
+                .unsupported
+                .push("inherited semantic override is not implemented");
+            break;
+        }
+        let mut tags = Vec::new();
+        let mut seen = FxHashSet::default();
+        for descendant in element
+            .upcast::<Node>()
+            .traverse_preorder(ShadowIncluding::Yes)
+        {
+            inspected += 1;
+            if inspected > 262_144 {
+                result.unsupported.push("semantic DOM budget");
+                break;
+            }
+            if let Some(child) = descendant.downcast::<Element>() {
+                if has_unsupported_author_semantics(child, &mut inspected)
+                    || child
+                        .get_attribute_string_value(&LocalName::from("lang"))
+                        .is_some()
+                {
+                    result
+                        .unsupported
+                        .push("semantic override is not implemented in the initial text slice");
+                    break;
+                }
+            }
+            let tag = combine_id_with_fragment_type(
+                descendant.to_opaque().id(),
+                FragmentType::FragmentBody,
+            );
+            if fragment_tags.contains(&tag) && seen.insert(tag) {
+                tags.push(tag);
+            }
+        }
+        result.nodes.push(LayoutDebugSemanticNode {
+            id: result.nodes.len() as u32,
+            role,
+            level: if role == "heading" {
+                name.as_bytes()[1] - b'0'
+            } else {
+                0
+            },
+            fragment_tags: tags,
+        });
+        if !result.unsupported.is_empty() {
+            break;
+        }
+    }
+    result
+}
 /// A simple guard structure that restore the user interacting state when dropped
 #[derive(Default)]
 pub(crate) struct ScriptUserInteractingGuard {
@@ -4710,6 +4930,7 @@ impl ScriptThread {
                 let snapshot = LayoutDebugSnapshotWithLinks {
                     snapshot: &snapshot,
                     links: &links,
+                    author_semantics: retained_author_semantics(&document, &fragment_tag_ids),
                 };
                 serde_json::to_string(&snapshot)
                     .inspect_err(|error| {

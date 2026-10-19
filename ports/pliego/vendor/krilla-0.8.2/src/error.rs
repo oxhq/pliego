@@ -22,6 +22,11 @@ pub type KrillaResult<T> = Result<T, KrillaError>;
 /// An error in krilla.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum KrillaError {
+    /// An explicit conformance declaration has incompatible required settings.
+    InvalidConformanceRequest(&'static str),
+    /// Known invalid text prevents the explicit PDF/UA-2 declaration.
+    /// This is a narrow mandatory check, not a complete PDF/UA-2 validator.
+    PdfUa2Text(Vec<ValidationError>),
     /// An error while attempting to embed a font.
     Font(Font, String),
     /// A list of validation errors. Can only occur if you set the `validator` in
@@ -59,6 +64,12 @@ pub enum KrillaError {
 impl Display for KrillaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            KrillaError::InvalidConformanceRequest(message) => {
+                write!(f, "invalid conformance declaration: {message}")
+            }
+            KrillaError::PdfUa2Text(errors) => {
+                write!(f, "PDF/UA-2 text requirements failed ({} errors)", errors.len())
+            }
             KrillaError::Font(_, message) => write!(f, "failed to embed font: {message}"),
             KrillaError::Validation(errors) => {
                 let count = errors.len();

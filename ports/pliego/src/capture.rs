@@ -19,6 +19,9 @@ use vello_cpu::kurbo::{BezPath, Shape};
 use crate::hybrid_canvas::{
     CanvasDiagnostics, CanvasResource, HybridCanvasCapture, adapt_canvas, transcript_from_retained,
 };
+use crate::semantics::{
+    DocumentSemantics, SemanticContentRef, SemanticError, SemanticNode, SemanticRole,
+};
 use crate::{
     Color, DocumentScene, FillRule, Glyph, Operation, OperationMeta, Page, Rect, Semantics, Size,
     Stroke,
@@ -49,6 +52,9 @@ pub struct SceneCapture {
     pub font_warnings: Vec<CapturedFontWarning>,
     pub unsupported_events: Vec<UnsupportedPaintEvent>,
     pub text_mapping_gaps: Vec<MissingTextMapping>,
+    /// Internal UA-2 implementation checkpoint; absent on legacy snapshots.
+    #[serde(skip_serializing)]
+    pub document_semantics: Option<Result<DocumentSemantics, SemanticError>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1000,6 +1006,7 @@ fn capture_layout_with_canvas_limits(
     let unsupported_box_fragments =
         unsupported_box_subtree_fragments(&capture.fragments, &capture.paint_events);
 
+    let author_semantics = capture.author_semantics;
     let mut font_resources = collect_font_resources(capture.font_resources)?;
     let mut font_instances = collect_font_instances(capture.font_instances, &font_resources)?;
     let links = collect_links(capture.links)?;
@@ -1446,6 +1453,7 @@ fn capture_layout_with_canvas_limits(
         &table_group_repeats,
         &repeated_header_fragments,
     )?;
+    let semantic_sequences = distributed.operation_sequences;
     let scene = DocumentScene {
         schema: crate::SCHEMA.into(),
         version: crate::SCHEMA_VERSION,
@@ -1453,6 +1461,15 @@ fn capture_layout_with_canvas_limits(
     };
     scene.validate().map_err(CaptureError::InvalidScene)?;
     fixed_point_authority.page_operations = distributed.page_operations;
+    let document_semantics = author_semantics.map(|author| {
+        bind_author_semantics(
+            author,
+            &capture.paint_events,
+            &fragments,
+            &semantic_sequences,
+            &scene,
+        )
+    });
 
     Ok(SceneCapture {
         scene,
@@ -1466,7 +1483,144 @@ fn capture_layout_with_canvas_limits(
         font_warnings: font_warnings.into_values().collect(),
         unsupported_events,
         text_mapping_gaps,
+        document_semantics,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedAuthorSemantics {
+    version: u32,
+    title: String,
+    language: String,
+    nodes: Vec<RetainedSemanticNode>,
+    unsupported: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedSemanticNode {
+    id: u32,
+    role: String,
+    level: u8,
+    fragment_tags: Vec<u64>,
+}
+
+fn bind_author_semantics(
+    author: RetainedAuthorSemantics,
+    events: &[CapturePaintEvent],
+    fragments: &HashMap<usize, CaptureFragment>,
+    sequences: &[Vec<usize>],
+    scene: &DocumentScene,
+) -> Result<DocumentSemantics, SemanticError> {
+    use crate::semantics::{MAX_SEMANTIC_NODES, MAX_SEMANTIC_REFERENCES};
+    if author.version != 1 || !author.unsupported.is_empty() {
+        return Err(SemanticError("unsupported retained author semantics"));
+    }
+    if author.nodes.len() > MAX_SEMANTIC_NODES || sequences.len() != scene.pages.len() {
+        return Err(SemanticError(
+            "semantic capture budget or page ledger mismatch",
+        ));
+    }
+    let tag_count = author
+        .nodes
+        .iter()
+        .try_fold(0usize, |count, node| {
+            count.checked_add(node.fragment_tags.len())
+        })
+        .ok_or(SemanticError("semantic tag budget"))?;
+    if tag_count > MAX_SEMANTIC_REFERENCES {
+        return Err(SemanticError("semantic tag budget"));
+    }
+    let mut references = HashMap::<u64, Vec<(RetainedLogicalTextOrder, SemanticContentRef)>>::new();
+    let mut operation_count = 0usize;
+    for (page_index, (page, ledger)) in scene.pages.iter().zip(sequences).enumerate() {
+        if page.operations.len() != ledger.len() {
+            return Err(SemanticError("semantic operation ledger mismatch"));
+        }
+        operation_count = operation_count
+            .checked_add(ledger.len())
+            .ok_or(SemanticError("semantic operation budget"))?;
+        if operation_count > MAX_SEMANTIC_REFERENCES {
+            return Err(SemanticError("semantic operation budget"));
+        }
+        for (operation_index, (&sequence, operation)) in
+            ledger.iter().zip(&page.operations).enumerate()
+        {
+            if matches!(operation, Operation::Text { .. }) {
+                let event = events
+                    .get(sequence)
+                    .filter(|event| event.sequence == sequence)
+                    .ok_or(SemanticError("semantic source sequence mismatch"))?;
+                let tag = event
+                    .tag_id
+                    .ok_or(SemanticError("semantic text has no retained DOM tag"))?;
+                let order = event
+                    .fragment_id
+                    .and_then(|id| fragments.get(&id))
+                    .and_then(|fragment| fragment.text_run.as_ref())
+                    .and_then(|run| run.logical_source_order)
+                    .ok_or(SemanticError(
+                        "semantic text has no logical source authority",
+                    ))?;
+                if order.source_start >= order.source_end {
+                    return Err(SemanticError("invalid semantic text source range"));
+                }
+                references.entry(tag).or_default().push((
+                    order,
+                    SemanticContentRef {
+                        page_index,
+                        operation_index,
+                    },
+                ));
+            }
+        }
+    }
+    let mut claimed_tags = HashSet::new();
+    let mut nodes = Vec::with_capacity(author.nodes.len());
+    for source in author.nodes {
+        let role = match (source.role.as_str(), source.level) {
+            ("heading", level @ 1..=6) => SemanticRole::Heading { level },
+            ("paragraph", 0) => SemanticRole::Paragraph,
+            _ => return Err(SemanticError("unsupported semantic role")),
+        };
+        let mut content = Vec::new();
+        // DOM traversal order, never recovered from a geometry or text match.
+        for tag in source.fragment_tags {
+            if !claimed_tags.insert(tag) {
+                return Err(SemanticError("ambiguous DOM semantic ownership"));
+            }
+            if let Some(items) = references.get_mut(&tag) {
+                // Stable box-tree and shaping source coordinates, not paint or
+                // page order, determine reading order across retained fragments.
+                items.sort_by_key(|(order, _)| *order);
+                if items.windows(2).any(|pair| {
+                    let a = pair[0].0;
+                    let b = pair[1].0;
+                    (a.inline_item_index, a.shaping_result_index)
+                        == (b.inline_item_index, b.shaping_result_index)
+                        && a.source_end > b.source_start
+                }) {
+                    return Err(SemanticError("overlapping semantic source fragments"));
+                }
+                content.extend(items.iter().map(|(_, reference)| *reference));
+            }
+        }
+        nodes.push(SemanticNode {
+            id: source.id,
+            parent: None,
+            role,
+            content,
+        });
+    }
+    let semantics = DocumentSemantics {
+        title: author.title,
+        language: author.language,
+        nodes,
+        artifacts: Vec::new(),
+    };
+    semantics.validate(scene)?;
+    Ok(semantics)
 }
 
 fn capture_fixed_point_authority(capture: &LayoutCapture) -> CapturedFixedPointAuthority {
@@ -1837,6 +1991,7 @@ struct PositionedOperation {
 }
 
 struct DistributedOperations {
+    operation_sequences: Vec<Vec<usize>>,
     pages: Vec<Page>,
     page_operations: Vec<Vec<Option<CapturedOperationAuthority>>>,
 }
@@ -1928,6 +2083,7 @@ fn distribute_operations(
         positioned_pages[page_index].push(positioned);
     }
 
+    let mut operation_sequences = Vec::with_capacity(pages.len());
     let mut scene_pages = Vec::with_capacity(pages.len());
     let mut page_operations = Vec::with_capacity(pages.len());
     for ((page, mut positioned), mut repeated) in
@@ -1939,6 +2095,12 @@ fn distribute_operations(
         // The stable sort preserves rectangle/link order within one event and keeps a repeated
         // copy before a same-sequence positioned operation, matching the previous tie behavior.
         repeated.sort_by_key(|operation| operation.sequence);
+        operation_sequences.push(
+            repeated
+                .iter()
+                .map(|operation| operation.sequence)
+                .collect(),
+        );
         let (operations, authority) = repeated
             .into_iter()
             .map(|positioned| (positioned.operation, positioned.authority))
@@ -1953,6 +2115,7 @@ fn distribute_operations(
         page_operations.push(authority);
     }
     Ok(DistributedOperations {
+        operation_sequences,
         pages: scene_pages,
         page_operations,
     })
@@ -3140,6 +3303,8 @@ struct LayoutCapture {
     #[serde(rename = "first_reflow")]
     _first_reflow: bool,
     links: Vec<CaptureLink>,
+    #[serde(default)]
+    author_semantics: Option<RetainedAuthorSemantics>,
 }
 
 #[derive(Deserialize)]
@@ -3429,9 +3594,20 @@ impl CaptureColor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(deny_unknown_fields)]
+struct RetainedLogicalTextOrder {
+    inline_item_index: usize,
+    shaping_result_index: usize,
+    source_start: usize,
+    source_end: usize,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureTextRun {
+    #[serde(default)]
+    logical_source_order: Option<RetainedLogicalTextOrder>,
     text: String,
     font_instance_id: Option<String>,
     font_identifier: serde_json::Value,
@@ -4219,6 +4395,107 @@ mod tests {
             "first_reflow": false,
             "links": [{"tag_id": 7, "url": "https://example.test/exact"}]
         })
+    }
+
+    fn semantic_text_layout() -> serde_json::Value {
+        let mut layout = exact_text_link_layout();
+        layout["links"] = serde_json::json!([]);
+        layout["fragments"][0]["text_run"]["logical_source_order"] = serde_json::json!({
+            "inline_item_index": 0, "shaping_result_index": 0, "source_start": 0, "source_end": 1
+        });
+        layout["author_semantics"] = serde_json::json!({
+            "version": 1, "title": "Author title", "language": "en", "unsupported": [],
+            "nodes": [{"id": 0, "role": "heading", "level": 1, "fragment_tags": [7]}]
+        });
+        layout
+    }
+
+    #[test]
+    fn author_semantics_binds_retained_dom_to_exact_scene_operation() {
+        let layout = semantic_text_layout();
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        let semantics = capture
+            .document_semantics
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(semantics.title, "Author title");
+        assert_eq!(semantics.nodes[0].role, SemanticRole::Heading { level: 1 });
+        assert_eq!(
+            semantics.nodes[0].content,
+            vec![SemanticContentRef {
+                page_index: 0,
+                operation_index: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn author_semantics_fragmentation_uses_logical_offsets_not_paint_sequence() {
+        let mut layout = semantic_text_layout();
+        let mut later = layout["fragments"][0].clone();
+        later["paint_fragment_id"] = serde_json::json!(1);
+        later["text_run"]["logical_source_order"]["source_start"] = serde_json::json!(2);
+        later["text_run"]["logical_source_order"]["source_end"] = serde_json::json!(3);
+        layout["fragments"].as_array_mut().unwrap().insert(0, later);
+        layout["paint_events"][0]["fragment_id"] = serde_json::json!(1);
+        let mut earlier = layout["paint_events"][0].clone();
+        earlier["sequence"] = serde_json::json!(1);
+        earlier["fragment_id"] = serde_json::json!(0);
+        layout["paint_events"].as_array_mut().unwrap().push(earlier);
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        let semantics = capture.document_semantics.unwrap().unwrap();
+        assert_eq!(
+            semantics.nodes[0]
+                .content
+                .iter()
+                .map(|r| r.operation_index)
+                .collect::<Vec<_>>(),
+            vec![1, 0]
+        );
+    }
+
+    #[test]
+    fn author_semantics_missing_source_or_unsupported_override_does_not_change_profile_null_capture()
+     {
+        let mut layout = semantic_text_layout();
+        layout["fragments"][0]["text_run"]
+            .as_object_mut()
+            .unwrap()
+            .remove("logical_source_order");
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        assert!(capture.document_semantics.unwrap().is_err());
+        let mut layout = semantic_text_layout();
+        layout["author_semantics"]["unsupported"] = serde_json::json!(["unimplemented override"]);
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        assert!(capture.document_semantics.unwrap().is_err());
+    }
+
+    #[test]
+    fn author_semantics_duplicate_dom_ownership_and_unowned_links_are_rejected() {
+        let mut layout = semantic_text_layout();
+        let mut duplicate = layout["author_semantics"]["nodes"][0].clone();
+        duplicate["id"] = serde_json::json!(1);
+        layout["author_semantics"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        assert!(capture.document_semantics.unwrap().is_err());
+        let mut layout = semantic_text_layout();
+        layout["links"] = serde_json::json!([{"tag_id": 7, "url": "https://example.test/exact"}]);
+        let capture =
+            capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_| None).unwrap();
+        assert_eq!(
+            capture.document_semantics.unwrap(),
+            Err(SemanticError("scene content has no semantic owner"))
+        );
     }
 
     fn exact_box_link_layout() -> serde_json::Value {

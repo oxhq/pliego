@@ -661,6 +661,9 @@ pub struct LayoutDebugRectAppUnits {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LayoutDebugTextRun {
+    /// Source-authoritative logical order, absent when retention is ambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_source_order: Option<LayoutDebugTextSourceOrder>,
     /// Text retained after layout whitespace processing and text transformation.
     pub text: String,
     /// Stable content-derived identity for the exact face and variations used by this run.
@@ -682,6 +685,17 @@ pub struct LayoutDebugTextRun {
     pub color: LayoutDebugColor,
     /// Positioned glyphs, including retained whitespace slices.
     pub glyphs: Vec<LayoutDebugGlyph>,
+}
+
+/// Logical coordinates already retained by the box tree and shaping source.
+/// No pointer, paint sequence, or physical position contributes to this order.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutDebugTextSourceOrder {
+    pub inline_item_index: usize,
+    pub shaping_result_index: usize,
+    pub source_start: usize,
+    pub source_end: usize,
 }
 
 /// Owned exact bytes for a font file used by the retained layout snapshot.

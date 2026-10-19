@@ -91,6 +91,7 @@ pub enum FontEmbeddingRestriction {
 pub enum PdfError {
     InvalidScene(&'static str),
     InvalidSemantics(String),
+    InvalidUa2Text(String),
     InvalidPageSize {
         width: f64,
         height: f64,
@@ -155,6 +156,7 @@ impl fmt::Display for PdfError {
         match self {
             Self::InvalidScene(message) => write!(formatter, "invalid document scene: {message}"),
             Self::InvalidSemantics(message) => write!(formatter, "invalid document semantics: {message}"),
+            Self::InvalidUa2Text(message) => write!(formatter, "unsupported PDF/UA-2 text: {message}"),
             Self::InvalidPageSize { width, height } => {
                 write!(formatter, "invalid PDF page size {width}x{height}")
             },
@@ -255,7 +257,7 @@ pub fn render_document_pdf<'font, 'image>(
     resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
     resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
 ) -> Result<Vec<u8>, PdfError> {
-    render_document_pdf_internal(scene, resolve_font, resolve_image, None)
+    render_document_pdf_internal(scene, resolve_font, resolve_image, PdfExportIntent::Ordinary)
 }
 
 /// Export retained content with an explicit, validated semantic reading order.
@@ -269,15 +271,43 @@ pub fn render_document_pdf_with_semantics<'font, 'image>(
     resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
     semantics: &DocumentSemantics,
 ) -> Result<Vec<u8>, PdfError> {
-    render_document_pdf_internal(scene, resolve_font, resolve_image, Some(semantics))
+    render_document_pdf_internal(scene, resolve_font, resolve_image, PdfExportIntent::Tagged(semantics))
+}
+
+/// Explicitly declare PDF/UA-2 for the supported author-semantic subset.
+///
+/// The author must supply accurate roles, reading order, title and language.
+/// Complete ownership, source mappings and supported font resources are checked;
+/// unsupported input returns an error. These checks cannot establish authorial
+/// correctness or replace independent PDF/UA-2 validation and accessibility review.
+#[doc(hidden)]
+pub fn render_document_pdf_ua2_with_semantics<'font, 'image>(
+    scene: &DocumentScene,
+    resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
+    resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
+    semantics: &DocumentSemantics,
+) -> Result<Vec<u8>, PdfError> {
+    render_document_pdf_internal(scene, resolve_font, resolve_image, PdfExportIntent::Ua2(semantics))
+}
+
+#[derive(Clone, Copy)]
+enum PdfExportIntent<'a> {
+    Ordinary,
+    Tagged(&'a DocumentSemantics),
+    Ua2(&'a DocumentSemantics),
 }
 
 fn render_document_pdf_internal<'font, 'image>(
     scene: &DocumentScene,
     mut resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
     mut resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
-    semantics: Option<&DocumentSemantics>,
+    intent: PdfExportIntent<'_>,
 ) -> Result<Vec<u8>, PdfError> {
+    let semantics = match intent {
+        PdfExportIntent::Ordinary => None,
+        PdfExportIntent::Tagged(value) | PdfExportIntent::Ua2(value) => Some(value),
+    };
+    let ua2 = matches!(intent, PdfExportIntent::Ua2(_));
     if let Err(message) = scene.validate() {
         if message.starts_with("glyph text range") {
             validate_text_mappings(scene)?;
@@ -297,15 +327,25 @@ fn render_document_pdf_internal<'font, 'image>(
             .finish()
             .map_err(|error| PdfError::Backend(format!("PDF 2.0 configuration: {error:?}")))?;
     }
+    // Resolve and validate the UA-2 subset before opening any PDF page or tag.
+    // Reuse exactly these resources when painting; do not resolve fonts twice.
+    let mut fonts = if ua2 {
+        validate_ua2_text_resources(scene, &mut resolve_font)?
+    } else {
+        HashMap::<String, (Font, bool)>::new()
+    };
     let mut document = Document::new_with(settings);
     if let Some(semantics) = semantics {
-        document.set_metadata(krilla::metadata::Metadata::new()
-            .title(semantics.title.clone()).language(semantics.language.clone()));
+        let mut metadata = krilla::metadata::Metadata::new()
+            .title(semantics.title.clone()).language(semantics.language.clone());
+        if ua2 {
+            metadata = metadata.pdf_ua_identification(krilla::metadata::PdfUaIdentification::Ua2_2024);
+        }
+        document.set_metadata(metadata);
     }
     let artifacts = semantics.map(|semantics| semantics.artifacts.iter().copied()
         .collect::<std::collections::HashSet<_>>()).unwrap_or_default();
     let mut semantic_identifiers = HashMap::<SemanticContentRef, Identifier>::new();
-    let mut fonts = HashMap::<String, (Font, bool)>::new();
     let mut images = HashMap::<String, CachedPdfImage>::new();
     let mut image_budget = ImageBudget::default();
     let mut inspected_grid_bytes = 0;
@@ -783,6 +823,132 @@ mod semantic_pdf20_tests {
         assert!(!pdf.contains("/StructTreeRoot"));
         assert!(!pdf.contains("Fixture title"));
         assert!(!pdf.contains("pdfuaid:part"));
+        assert!(!pdf.contains("/DisplayDocTitle"));
+    }
+
+    #[test]
+    fn ua2_declaration_is_explicit_and_sets_both_identification_fields_and_title_preference() {
+        let (scene, semantics) = scene_and_semantics();
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        if let Some(path) = std::env::var_os("PLIEGO_UA2_TEST_OUTPUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.starts_with("%PDF-2.0"));
+        assert!(pdf.contains("http://www.aiim.org/pdfua/ns/id/"));
+        assert!(pdf.contains("<pdfuaid:part>2</pdfuaid:part>"));
+        assert!(pdf.contains("<pdfuaid:rev>2024</pdfuaid:rev>"));
+        assert!(value_after_key(&pdf, "DisplayDocTitle").unwrap().starts_with("true"));
+        let tagged = render_document_pdf_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        let tagged = String::from_utf8_lossy(&tagged);
+        assert!(!tagged.contains("pdfuaid:part"));
+        assert!(!tagged.contains("pdfuaid:rev"));
+        assert!(!tagged.contains("/DisplayDocTitle"));
+    }
+
+    #[test]
+    fn ua2_rejects_notdef_before_resolving_fonts_without_changing_tagged_export() {
+        let (mut scene, semantics) = scene_and_semantics();
+        if let Operation::Text { glyphs, .. } = &mut scene.pages[0].operations[0] { glyphs[0].id = 0; }
+        let result = render_document_pdf_ua2_with_semantics(&scene,
+            |_| panic!(".notdef admission must precede font resolution"), |_| None, &semantics);
+        assert!(matches!(result, Err(PdfError::InvalidUa2Text(_))));
+        assert!(render_document_pdf_with_semantics(&scene, font, |_| None, &semantics).is_ok());
+    }
+
+    #[test]
+    fn ua2_rejects_prohibited_unicode_before_resolving_fonts() {
+        for prohibited in ['\0', '\u{FEFF}', '\u{FFFE}'] {
+            let (mut scene, semantics) = scene_and_semantics();
+            if let Operation::Text { text, glyphs, .. } = &mut scene.pages[0].operations[0] {
+                *text = prohibited.to_string();
+                glyphs[0].text_range = Some(Utf8Range { start: 0, end: text.len() as u32 });
+            }
+            let result = render_document_pdf_ua2_with_semantics(&scene,
+                |_| panic!("Unicode admission must precede font resolution"), |_| None, &semantics);
+            assert!(matches!(result, Err(PdfError::InvalidUa2Text(_))));
+        }
+    }
+
+    #[test]
+    fn ua2_rejects_glyph_outside_the_supplied_font() {
+        let (mut scene, semantics) = scene_and_semantics();
+        if let Operation::Text { glyphs, .. } = &mut scene.pages[0].operations[0] { glyphs[0].id = 65534; }
+        let result = std::panic::catch_unwind(||
+            render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics));
+        assert!(matches!(result, Ok(Err(PdfError::InvalidGlyph { .. }))));
+    }
+
+    #[test]
+    fn vendor_ua2_declaration_keeps_mandatory_text_errors_without_ua1_validator() {
+        for (glyph, text) in [(0, "A"), (36, "\0"), (36, "")] {
+            let render = |declare| {
+                let mut settings = SerializeSettings::default();
+                settings.configuration = ConfigurationBuilder::new().with_version(PdfVersion::Pdf20).finish().unwrap();
+                assert!(settings.configuration.validators().accessibility().is_none());
+                let mut document = Document::new_with(settings);
+                let mut metadata = krilla::metadata::Metadata::new().title("Title".into()).language("en-US".into());
+                if declare { metadata = metadata.pdf_ua_identification(krilla::metadata::PdfUaIdentification::Ua2_2024); }
+                document.set_metadata(metadata);
+                let mut page = document.start_page();
+                let mut surface = page.surface();
+                let identifier = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
+                let font = Font::new(Data::from(FONT.to_vec()), 0).unwrap();
+                surface.draw_glyphs(Point::from_xy(8., 20.),
+                    &[KrillaGlyph::new(GlyphId::new(glyph), 0.5, 0., 0., 0., 0..text.len(), None)],
+                    font, text, 16., false);
+                surface.end_tagged();
+                surface.finish();
+                page.finish();
+                let mut tree = TagTree::new().with_lang(Some("en-US".into()));
+                let mut paragraph = TagGroup::new(StructureTag::P);
+                paragraph.push(identifier);
+                tree.push(paragraph);
+                document.set_tag_tree(tree);
+                document.finish()
+            };
+            assert!(matches!(render(true), Err(krilla::error::KrillaError::PdfUa2Text(_))));
+            assert!(render(false).is_ok(), "no declaration keeps existing validator-free behavior");
+        }
+    }
+
+    #[test]
+    fn ua2_rejects_last_resort_font_name_from_actual_font_records() {
+        let (scene, semantics) = scene_and_semantics();
+        // Same-width name replacement keeps the real, otherwise usable fixture
+        // font intact. Both the ASCII and UTF-16BE name records are replaced.
+        let mut bytes = FONT.to_vec();
+        let mut replacements = 0;
+        for (from, to) in [(b"DejaVuSans".as_slice(), b"LastResort".as_slice()),
+            (b"\0D\0e\0j\0a\0V\0u\0S\0a\0n\0s".as_slice(), b"\0L\0a\0s\0t\0R\0e\0s\0o\0r\0t".as_slice())] {
+            let offsets = bytes.windows(from.len()).enumerate().filter_map(|(i, value)|
+                (value == from).then_some(i)).collect::<Vec<_>>();
+            for offset in offsets { bytes[offset..offset + to.len()].copy_from_slice(to); replacements += 1; }
+        }
+        assert!(replacements > 0);
+        let resolver = |_: &str| Some(PdfFontResource { bytes: &bytes, face_index: 0,
+            variations: &[], synthetic_bold: false });
+        let result = render_document_pdf_ua2_with_semantics(&scene, resolver, |_| None, &semantics);
+        assert!(matches!(result, Err(PdfError::InvalidUa2Text(message)) if message.contains("LastResort")));
+    }
+
+    #[test]
+    fn ua2_rejects_last_resort_head_flag_even_with_an_ordinary_font_name() {
+        let (scene, semantics) = scene_and_semantics();
+        let mut bytes = FONT.to_vec();
+        let count = usize::from(read_u16(&bytes, 4).unwrap());
+        let record = (0..count).map(|index| 12 + index * 16)
+            .find(|offset| &bytes[*offset..*offset + 4] == b"head").unwrap();
+        let head = read_u32(&bytes, record + 8).unwrap() as usize;
+        let flags = read_u16(&bytes, head + 16).unwrap();
+        assert_eq!(flags & 0x4000, 0);
+        bytes[head + 16..head + 18].copy_from_slice(&(flags | 0x4000).to_be_bytes());
+        let resolver = |_: &str| Some(PdfFontResource { bytes: &bytes, face_index: 0,
+            variations: &[], synthetic_bold: false });
+        let result = render_document_pdf_ua2_with_semantics(&scene, resolver, |_| None, &semantics);
+        assert!(matches!(result, Err(PdfError::InvalidUa2Text(message)) if message.contains("LastResort")));
+        assert!(render_document_pdf(&scene, resolver, |_| None).is_ok());
+        assert!(render_document_pdf_with_semantics(&scene, resolver, |_| None, &semantics).is_ok());
     }
 }
 
@@ -894,6 +1060,51 @@ fn validate_text_mappings(scene: &DocumentScene) -> Result<(), PdfError> {
         }
     }
     Ok(())
+}
+
+/// Additional fail-closed requirements for the explicit PDF/UA-2 route only.
+fn validate_ua2_text_resources<'font>(
+    scene: &DocumentScene,
+    resolve_font: &mut impl FnMut(&str) -> Option<PdfFontResource<'font>>,
+) -> Result<HashMap<String, (Font, bool)>, PdfError> {
+    use skrifa::{FontRef, MetadataProvider};
+    use skrifa::raw::{TableProvider, types::NameId};
+
+    let mut fonts = HashMap::new();
+    let mut glyph_counts = HashMap::new();
+    for page in &scene.pages {
+        for (operation_index, operation) in page.operations.iter().enumerate() {
+            let Operation::Text { text, font, glyphs, .. } = operation else { continue; };
+            if text.chars().any(|c| matches!(c, '\0' | '\u{FEFF}' | '\u{FFFE}')) {
+                return Err(PdfError::InvalidUa2Text(format!("operation {operation_index} contains a prohibited Unicode mapping")));
+            }
+            if glyphs.iter().any(|glyph| glyph.id == 0) {
+                return Err(PdfError::InvalidUa2Text(format!("operation {operation_index} renders .notdef")));
+            }
+            if !fonts.contains_key(font) {
+                let resource = resolve_font(font).ok_or_else(|| PdfError::MissingFont(font.clone()))?;
+                let loaded = load_font(font, resource)?;
+                let font_ref = FontRef::from_index(resource.bytes, resource.face_index)
+                    .map_err(|_| PdfError::InvalidFont(font.clone()))?;
+                let last_resort = font_ref.head().ok().is_some_and(|head| head.flags().bits() & 0x4000 != 0)
+                    || font_ref.name().ok().is_some_and(|names| {
+                    names.name_record().iter().any(|record| record.name_id.get() == NameId::POSTSCRIPT_NAME
+                        && record.string(names.string_data()).is_ok_and(|name| name.to_string() == "LastResort"))
+                });
+                if last_resort {
+                    return Err(PdfError::InvalidUa2Text(format!("font {font} is LastResort")));
+                }
+                glyph_counts.insert(font.clone(), font_ref.glyph_names().num_glyphs());
+                fonts.insert(font.clone(), (loaded, resource.synthetic_bold));
+            }
+            for (glyph_index, glyph) in glyphs.iter().enumerate() {
+                if glyph.id >= glyph_counts[font] {
+                    return Err(PdfError::InvalidGlyph { operation: operation_index, glyph: glyph_index });
+                }
+            }
+        }
+    }
+    Ok(fonts)
 }
 
 fn load_font(resource_id: &str, resource: PdfFontResource<'_>) -> Result<Font, PdfError> {

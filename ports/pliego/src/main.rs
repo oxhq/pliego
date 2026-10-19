@@ -8058,6 +8058,7 @@ mod tests {
             font_warnings: vec![],
             unsupported_events: vec![],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         };
 
         let summary = persist_scene_capture(&artifacts, &capture, false, false).unwrap();
@@ -8150,6 +8151,7 @@ mod tests {
             }],
             unsupported_events: vec![],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         };
 
         let summary = persist_scene_capture(&artifacts, &capture, false, false).unwrap();
@@ -8346,6 +8348,7 @@ mod tests {
                 kind: UnsupportedPaintKind::Box,
             }],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         };
 
         let error = persist_scene_capture(&artifacts, &capture, false, true).unwrap_err();
@@ -9858,6 +9861,7 @@ mod tests {
             font_warnings: vec![],
             unsupported_events: vec![],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         }
     }
 

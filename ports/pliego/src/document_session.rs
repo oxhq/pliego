@@ -35,7 +35,11 @@ use pliego::capture::{
     SceneCapture, capture_controlled_document_scene_with_canvas, capture_document_scene_with_canvas,
 };
 use pliego::event_loop_waker::{EventLoopWakeWaitOutcome, PliegoEventLoopWaker};
-use pliego::pdf::{PdfFontResource, PdfFontVariation, render_document_pdf};
+use pliego::pdf::{
+    PdfFontResource, PdfFontVariation, render_document_pdf, render_document_pdf_ua2_with_semantics,
+    render_document_pdf_with_semantics,
+};
+use pliego::semantics::DocumentSemantics;
 use servo::{
     ConsoleLogLevel, ControlledDocumentCaptureError, ControlledDocumentCaptureReservation,
     ControlledDocumentCaptureRetry, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
@@ -596,6 +600,46 @@ impl DocumentCaptureOutcome {
     }
 
     fn render_pdf(&self) -> Result<Vec<u8>, SessionError> {
+        self.render_pdf_with_semantics(None, false)
+    }
+
+    /// Internal tagged-output checkpoint using this exact retained capture.
+    /// This does not assert PDF/UA conformance or select a public profile.
+    pub(crate) fn render_pdf_with_author_semantics(&self) -> Result<Vec<u8>, SessionError> {
+        self.render_pdf_from_author_semantics(false)
+    }
+
+    /// Explicit internal UA-2 candidate export; caller must independently validate it.
+    pub(crate) fn render_pdf_ua2_with_author_semantics(&self) -> Result<Vec<u8>, SessionError> {
+        self.render_pdf_from_author_semantics(true)
+    }
+
+    fn render_pdf_from_author_semantics(&self, declare_ua2: bool) -> Result<Vec<u8>, SessionError> {
+        let semantics = self
+            .capture
+            .document_semantics
+            .as_ref()
+            .ok_or_else(|| {
+                SessionError::new(
+                    "DOCUMENT_SEMANTICS_UNAVAILABLE",
+                    "capture has no retained author semantics",
+                )
+            })?
+            .as_ref()
+            .map_err(|error| {
+                SessionError::new("DOCUMENT_SEMANTICS_UNSUPPORTED", error.to_string())
+            })?;
+        semantics.validate(&self.capture.scene).map_err(|error| {
+            SessionError::new("DOCUMENT_SEMANTICS_UNSUPPORTED", error.to_string())
+        })?;
+        self.render_pdf_with_semantics(Some(semantics), declare_ua2)
+    }
+
+    fn render_pdf_with_semantics(
+        &self,
+        semantics: Option<&DocumentSemantics>,
+        declare_ua2: bool,
+    ) -> Result<Vec<u8>, SessionError> {
         if !self.capture.unsupported_events.is_empty() || !self.capture.text_mapping_gaps.is_empty()
         {
             return Err(SessionError::new(
@@ -651,24 +695,36 @@ impl DocumentCaptureOutcome {
             .chain(self.capture.embedded_image_resources.iter())
             .map(|resource| (resource.resource.as_str(), resource.png.as_slice()))
             .collect::<BTreeMap<_, _>>();
-        render_document_pdf(
-            &self.capture.scene,
-            |font| {
-                let instance = instances.get(font)?;
-                Some(PdfFontResource {
-                    bytes: decoded_resources.get(instance.resource.as_str())?,
-                    face_index: instance.face_index,
-                    variations: variations.get(font)?,
-                    synthetic_bold: instance.synthetic_bold,
-                })
-            },
-            |image| {
-                image_resources
-                    .get(image)
-                    .copied()
-                    .or_else(|| self.resource_store.resolve_content(image))
-            },
-        )
+        let resolve_font = |font: &str| {
+            let instance = instances.get(font)?;
+            Some(PdfFontResource {
+                bytes: decoded_resources.get(instance.resource.as_str())?,
+                face_index: instance.face_index,
+                variations: variations.get(font)?,
+                synthetic_bold: instance.synthetic_bold,
+            })
+        };
+        let resolve_image = |image: &str| {
+            image_resources
+                .get(image)
+                .copied()
+                .or_else(|| self.resource_store.resolve_content(image))
+        };
+        match semantics {
+            Some(semantics) if declare_ua2 => render_document_pdf_ua2_with_semantics(
+                &self.capture.scene,
+                resolve_font,
+                resolve_image,
+                semantics,
+            ),
+            Some(semantics) => render_document_pdf_with_semantics(
+                &self.capture.scene,
+                resolve_font,
+                resolve_image,
+                semantics,
+            ),
+            None => render_document_pdf(&self.capture.scene, resolve_font, resolve_image),
+        }
         .map_err(|error| SessionError::new("DOCUMENT_PDF_GENERATION_FAILED", error.to_string()))
     }
 }
@@ -3481,6 +3537,7 @@ mod tests {
             font_warnings: vec![],
             unsupported_events: vec![],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         };
 
         let error = validate_host_font_policy(&capture, false)
@@ -6395,6 +6452,239 @@ document.fonts.ready.then(() => {
             },
             other => panic!("unknown isolated fixture case: {other}"),
         }
+    }
+
+    #[test]
+    #[ignore = "explicit native semantic checkpoint; requires a fresh evidence directory"]
+    fn author_semantics_native_checkpoint() {
+        for case in [
+            "heading-paragraph",
+            "multipage-paragraph",
+            "aria-override",
+            "language-override",
+            "unowned-table",
+            "nested-list",
+            "inline-emphasis",
+            "inline-code",
+            "inline-quote",
+            "image-alt",
+            "image-no-alt",
+        ] {
+            let output = run_isolated_test(
+                "document_session::tests::isolated_author_semantics_fixture",
+                "PLIEGO_AUTHOR_SEMANTICS_FIXTURE",
+                case,
+                None,
+            );
+            assert!(
+                output.status.success(),
+                "{case}: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+        }
+    }
+
+    #[test]
+    #[ignore = "launched in a fresh process by author_semantics_native_checkpoint"]
+    fn isolated_author_semantics_fixture() -> Result<(), SessionError> {
+        let case = std::env::var("PLIEGO_AUTHOR_SEMANTICS_FIXTURE").unwrap();
+        let output = PathBuf::from(std::env::var("PLIEGO_AUTHOR_SEMANTICS_OUTPUT").unwrap());
+        assert!(
+            output.is_dir(),
+            "caller must provide a fresh evidence directory"
+        );
+        let bundle = TempBundle::new(&format!("author-semantics-{case}"));
+        let fixture_root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/fixtures/minimal-static");
+        if case == "multipage-paragraph" {
+            let font_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/business-representative/assets");
+            fs::copy(
+                font_root.join("DejaVuSans.ttf"),
+                bundle.0.join("Fixture.ttf"),
+            )
+            .unwrap();
+        } else {
+            fs::copy(fixture_root.join("Ahem.ttf"), bundle.0.join("Fixture.ttf")).unwrap();
+        }
+        let (_, png_bytes) = FIXTURE_PNG_DATA_URL.split_once(',').unwrap();
+        bundle.write("image.png", BASE64_STANDARD.decode(png_bytes).unwrap());
+        let multipage_text = (0..80)
+            .map(|index| format!("Row{index:03} café first second third."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let repeated = format!("<h1>Heading</h1><p>{multipage_text}</p>");
+        let body = match case.as_str() {
+            "multipage-paragraph" => repeated.as_str(),
+            "heading-paragraph" => "<h1>Heading</h1><p>First <span>second</span> third.</p>",
+            "aria-override" => "<h1 aria-label='Different'>Heading</h1><p>Paragraph</p>",
+            "language-override" => "<h1>Heading</h1><p><span lang='fr'>Paragraph</span></p>",
+            "unowned-table" => {
+                "<h1>Heading</h1><p>Paragraph</p><table><tr><td><p>Cell</p></td></tr></table>"
+            },
+            "nested-list" => "<h1>Heading</h1><ul><li><p>Paragraph</p></li></ul>",
+            "inline-emphasis" => "<h1>Heading</h1><p><strong>Paragraph</strong></p>",
+            "inline-code" => "<h1>Heading</h1><p>Use <code>x()</code></p>",
+            "inline-quote" => "<h1>Heading</h1><p><q>Quotation</q></p>",
+            "image-alt" => {
+                "<h1>Heading</h1><p>Paragraph</p><img src='image.png' alt='Authored description'>"
+            },
+            "image-no-alt" => "<h1>Heading</h1><p>Paragraph</p><img src='image.png'>",
+            _ => panic!("unknown author semantic fixture"),
+        };
+        let input = bundle.write("input.html", format!(
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title><style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
+        ));
+        let capture = DocumentSession::new_controlled(
+            &input,
+            RenderEnvironment::default(),
+            a4(),
+            ResourcePolicyConfig::default(),
+            false,
+            ReadinessPolicy {
+                wait_for_fonts: true,
+                ..ReadinessPolicy::default()
+            },
+            DeterministicRuntimePolicy::default(),
+        )?
+        .prepare_capture_candidate()?
+        .capture()?;
+        let ordinary = capture.render_pdf()?;
+        assert!(ordinary.starts_with(b"%PDF-1.7"));
+        let semantic_pdf = capture.render_pdf_ua2_with_author_semantics();
+        let write_new = |suffix: &str, bytes: &[u8]| {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output.join(format!("{case}-{suffix}")))
+                .unwrap();
+            std::io::Write::write_all(&mut file, bytes).unwrap();
+            file.sync_all().unwrap();
+        };
+        write_new("authored.json", &serde_json::to_vec_pretty(&serde_json::json!({
+            "case": case,
+            "font_fixture": if case == "multipage-paragraph" { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
+            "font_source_sha256": content_address(&fs::read(bundle.0.join("Fixture.ttf")).unwrap()),
+            "html_sha256": content_address(&fs::read(&input).unwrap()),
+            "multipage_expected": if case == "multipage-paragraph" { Some(multipage_text.as_str()) } else { None },
+        })).unwrap());
+        write_new("ordinary.pdf", &ordinary);
+        write_new(
+            "layout.json",
+            &serde_json::to_vec_pretty(&capture.layout_debug).unwrap(),
+        );
+        write_new(
+            "scene.json",
+            &capture.capture.scene.normalized_json().unwrap(),
+        );
+        match case.as_str() {
+            "heading-paragraph" | "multipage-paragraph" => {
+                let semantics = capture
+                    .capture
+                    .document_semantics
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(semantics.title, "Author semantic checkpoint");
+                assert_eq!(semantics.language, "en");
+                assert_eq!(semantics.nodes.len(), 2);
+                let logical_text = |node: &pliego::semantics::SemanticNode| {
+                    node.content
+                        .iter()
+                        .map(|reference| {
+                            match &capture.capture.scene.pages[reference.page_index].operations
+                                [reference.operation_index]
+                            {
+                                Operation::Text { text, .. } => text.as_str(),
+                                _ => panic!("semantic owner must reference text"),
+                            }
+                        })
+                        .collect::<String>()
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                assert_eq!(logical_text(&semantics.nodes[0]), "Heading");
+                let expected_paragraph = if case == "multipage-paragraph" {
+                    multipage_text.clone()
+                } else {
+                    "First second third.".to_owned()
+                };
+                assert_eq!(logical_text(&semantics.nodes[1]), expected_paragraph);
+                write_new("semantics.json", &serde_json::to_vec_pretty(&serde_json::json!({
+                    "title": semantics.title, "language": semantics.language,
+                    "nodes": semantics.nodes.iter().map(|node| serde_json::json!({
+                        "id": node.id, "parent": node.parent, "role": format!("{:?}", node.role),
+                        "content": node.content.iter().map(|r| serde_json::json!({
+                            "page_index": r.page_index, "operation_index": r.operation_index
+                        })).collect::<Vec<_>>()
+                    })).collect::<Vec<_>>()
+                })).unwrap());
+                assert_eq!(
+                    semantics.nodes[0].role,
+                    pliego::semantics::SemanticRole::Heading { level: 1 }
+                );
+                assert_eq!(
+                    semantics.nodes[1].role,
+                    pliego::semantics::SemanticRole::Paragraph
+                );
+                assert!(
+                    semantics.nodes[1].content.len() > 1,
+                    "paragraph should fragment"
+                );
+                let heading_first = semantics.nodes[0]
+                    .content
+                    .iter()
+                    .map(|r| (r.page_index, r.operation_index))
+                    .min()
+                    .unwrap();
+                let paragraph_last = semantics.nodes[1]
+                    .content
+                    .iter()
+                    .map(|r| (r.page_index, r.operation_index))
+                    .max()
+                    .unwrap();
+                if case == "heading-paragraph" {
+                    assert!(
+                        heading_first > paragraph_last,
+                        "authored stacking must reverse paint order while semantic nodes retain DOM order"
+                    );
+                } else {
+                    assert!(capture.capture.scene.pages.len() > 1);
+                    let pages = semantics.nodes[1]
+                        .content
+                        .iter()
+                        .map(|r| r.page_index)
+                        .collect::<std::collections::BTreeSet<_>>();
+                    assert!(
+                        pages.len() > 1,
+                        "same author paragraph must bind across physical pages"
+                    );
+                }
+                let pdf = semantic_pdf?;
+                assert!(pdf.starts_with(b"%PDF-2.0"));
+                write_new("ua2-candidate.pdf", &pdf);
+                let tagged_only = capture.render_pdf_with_author_semantics()?;
+                assert!(tagged_only.starts_with(b"%PDF-2.0"));
+                write_new("tagged-only.pdf", &tagged_only);
+                write_new("bindings.txt", format!("{semantics:#?}").as_bytes());
+            },
+            _ => {
+                let error =
+                    semantic_pdf.expect_err("unsupported author semantics must fail closed");
+                assert_eq!(error.code, "DOCUMENT_SEMANTICS_UNSUPPORTED");
+                write_new("rejection.txt", format!("{}", error.message).as_bytes());
+            },
+        }
+        assert_eq!(
+            ordinary,
+            capture.render_pdf()?,
+            "tagged attempt must not mutate retained ordinary capture"
+        );
+        Ok(())
     }
 
     #[test]

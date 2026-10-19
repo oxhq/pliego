@@ -10,7 +10,18 @@ use std::cell::LazyCell;
 use xmp_writer::{LangId, Timezone, XmpWriter};
 
 use crate::configure::{Configuration, PdfVersion, ValidationError};
+use crate::error::{KrillaError, KrillaResult};
 use crate::serialize::SerializeContext;
+
+/// An explicit PDF/UA identification declaration supplied by the document author.
+///
+/// This is not a conformance validator. The caller remains responsible for
+/// semantic correctness and every applicable requirement of the declared standard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfUaIdentification {
+    /// PDF/UA-2, ISO 14289-2:2024, based on PDF 2.0.
+    Ua2_2024,
+}
 
 /// Metadata for a PDF document.
 #[derive(Default, Clone, Debug)]
@@ -26,6 +37,7 @@ pub struct Metadata {
     pub(crate) creation_date: Option<DateTime>,
     pub(crate) text_direction: Option<TextDirection>,
     pub(crate) page_layout: Option<PageLayout>,
+    pub(crate) pdf_ua_identification: Option<PdfUaIdentification>,
 }
 
 impl Metadata {
@@ -122,6 +134,40 @@ impl Metadata {
         self
     }
 
+    /// Explicitly identify the document as conforming to PDF/UA.
+    ///
+    /// This requests the identification XMP and `DisplayDocTitle` preference.
+    /// Export rejects incompatible mechanical settings and known invalid text
+    /// mappings; those checks do not establish complete or authorial conformance.
+    /// Merely supplying a tag tree or ordinary metadata never enables this.
+    pub fn pdf_ua_identification(mut self, identification: PdfUaIdentification) -> Self {
+        self.pdf_ua_identification = Some(identification);
+        self
+    }
+
+    pub(crate) fn validate_pdf_ua2_metadata(&self) -> KrillaResult<()> {
+        let strings = self.title.iter().chain(self.description.iter()).chain(self.creator.iter())
+            .chain(self.producer.iter()).chain(self.document_id.iter()).chain(self.language.iter())
+            .chain(self.keywords.iter().flatten()).chain(self.authors.iter().flatten());
+        // XML 1.0 production [2], including the three permitted control chars.
+        if strings.into_iter().any(|s| s.chars().any(|c| !matches!(c,
+            '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))) {
+            return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 metadata contains a character forbidden in XML 1.0"));
+        }
+        // LangId is written raw by xmp-writer. Admit only this XML-safe language
+        // token vocabulary here; the author-semantic facade applies its BCP47 subset.
+        if self.language.as_ref().is_none_or(|language| {
+            let mut parts = language.split('-');
+            let primary = parts.next().unwrap_or_default();
+            !(2..=8).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic())
+                || parts.any(|part| part.is_empty() || part.len() > 8 || !part.bytes().all(|b| b.is_ascii_alphanumeric()))
+        }) {
+            return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 language is outside the supported language-tag subset"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_document_info(&self) -> bool {
         self.title.is_some()
             || self.producer.is_some()
@@ -138,6 +184,9 @@ impl Metadata {
         sc: &mut SerializeContext,
         instance_id: &str,
     ) {
+        if self.pdf_ua_identification == Some(PdfUaIdentification::Ua2_2024) {
+            xmp.pdfua_part(2).pdfua_rev(2024);
+        }
         if let Some(title) = &self.title {
             xmp.title([(None, title.as_str())]);
         }
@@ -472,6 +521,118 @@ impl PageLayout {
             PageLayout::TwoColumnRight => pdf_writer::types::PageLayout::TwoColumnRight,
             PageLayout::TwoPageLeft => pdf_writer::types::PageLayout::TwoPageLeft,
             PageLayout::TwoPageRight => pdf_writer::types::PageLayout::TwoPageRight,
+        }
+    }
+}
+
+#[cfg(test)]
+mod pdf_ua2_declaration_tests {
+    use super::{Metadata, PdfUaIdentification};
+    use crate::configure::{ConfigurationBuilder, PdfVersion};
+    use crate::error::KrillaError;
+    use crate::tagging::TagTree;
+    use crate::{Document, SerializeSettings};
+
+    fn settings() -> SerializeSettings {
+        SerializeSettings { configuration: ConfigurationBuilder::new().with_version(PdfVersion::Pdf20)
+            .finish().unwrap(), ..SerializeSettings::default() }
+    }
+
+    fn metadata() -> Metadata {
+        Metadata::new().title("Author title".into()).language("en-US".into())
+            .pdf_ua_identification(PdfUaIdentification::Ua2_2024)
+    }
+
+    fn finish(settings: SerializeSettings, metadata: Metadata, tree: bool) -> Result<Vec<u8>, KrillaError> {
+        let mut document = Document::new_with(settings);
+        document.set_metadata(metadata);
+        document.start_page().finish();
+        if tree { document.set_tag_tree(TagTree::new()); }
+        document.finish()
+    }
+
+    #[test]
+    fn ua2_declaration_rejects_missing_mechanical_prerequisites() {
+        for case in 0..6 {
+            let mut settings = settings();
+            let mut metadata = metadata();
+            let mut tree = true;
+            match case {
+                0 => settings.configuration = ConfigurationBuilder::new().with_version(PdfVersion::Pdf17).finish().unwrap(),
+                1 => settings.enable_tagging = false,
+                2 => settings.xmp_metadata = false,
+                3 => tree = false,
+                4 => metadata.title = Some("  ".into()),
+                5 => metadata.language = Some("".into()),
+                _ => unreachable!(),
+            }
+            assert!(matches!(finish(settings, metadata, tree), Err(KrillaError::InvalidConformanceRequest(_))), "case {case}");
+        }
+    }
+
+    #[test]
+    fn ua2_declaration_rejects_xml_controls_in_every_string_field() {
+        for field in 0..8 {
+            let mut metadata = metadata();
+            let invalid = "x\0y".to_string();
+            match field {
+                0 => metadata.title = Some(invalid),
+                1 => metadata.description = Some(invalid),
+                2 => metadata.creator = Some(invalid),
+                3 => metadata.producer = Some(invalid),
+                4 => metadata.document_id = Some(invalid),
+                5 => metadata.language = Some(invalid),
+                6 => metadata.keywords = Some(vec![invalid]),
+                7 => metadata.authors = Some(vec![invalid]),
+                _ => unreachable!(),
+            }
+            assert!(matches!(finish(settings(), metadata, true), Err(KrillaError::InvalidConformanceRequest(_))), "field {field}");
+        }
+        for invalid in ["en-<US", "en\"US", "en&US", "en--US"] {
+            assert!(matches!(finish(settings(), metadata().language(invalid.into()), true),
+                Err(KrillaError::InvalidConformanceRequest(_))));
+        }
+        // XML permits these controls; do not silently narrow the character grammar.
+        metadata().title("x\ty\nz\r".into()).validate_pdf_ua2_metadata().unwrap();
+    }
+
+    #[test]
+    fn ua2_mandatory_text_errors_do_not_need_the_ua1_validator() {
+        use crate::geom::Point;
+        use crate::tagging::{ContentTag, SpanTag, Tag, TagGroup};
+        use crate::text::{Font, GlyphId, KrillaGlyph};
+        use crate::Data;
+        let font_bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../../../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"));
+        for (glyph, text) in [(0, "A"), (36, "\0"), (36, "")] {
+            for declare in [false, true] {
+                let mut document = Document::new_with(settings());
+                assert!(settings().configuration.validators().accessibility().is_none());
+                let metadata = if declare { metadata() } else {
+                    Metadata::new().title("Author title".into()).language("en-US".into())
+                };
+                document.set_metadata(metadata);
+                let mut page = document.start_page();
+                let mut surface = page.surface();
+                let identifier = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
+                surface.draw_glyphs(Point::from_xy(8., 20.),
+                    &[KrillaGlyph::new(GlyphId::new(glyph), 0.5, 0., 0., 0., 0..text.len(), None)],
+                    Font::new(Data::from(font_bytes.to_vec()), 0).unwrap(), text, 16., false);
+                surface.end_tagged();
+                surface.finish();
+                page.finish();
+                let mut tree = TagTree::new().with_lang(Some("en-US".into()));
+                let mut paragraph = TagGroup::new(Tag::P);
+                paragraph.push(identifier);
+                tree.push(paragraph);
+                document.set_tag_tree(tree);
+                let result = document.finish();
+                if declare {
+                    assert!(matches!(result, Err(KrillaError::PdfUa2Text(errors)) if errors.len() == 1));
+                } else {
+                    assert!(result.is_ok());
+                }
+            }
         }
     }
 }

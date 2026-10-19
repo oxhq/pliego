@@ -26,11 +26,11 @@ use layout_api::{
     LayoutConfig, LayoutDamage, LayoutDebugCanvasImageKey, LayoutDebugColor,
     LayoutDebugFontInstance, LayoutDebugFontResource, LayoutDebugFontVariation,
     LayoutDebugFragment, LayoutDebugGlyph, LayoutDebugGlyphAppUnits, LayoutDebugRect,
-    LayoutDebugRectAppUnits, LayoutDebugSnapshot, LayoutDebugTextRun, LayoutDebugUtf8Range,
-    LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType, OffsetParentResponse,
-    PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest, ReflowRequestRestyle,
-    ReflowResult, ReflowStatistics, ScrollContainerQueryFlags, ScrollContainerResponse,
-    TrustedNodeAddress, with_layout_state,
+    LayoutDebugRectAppUnits, LayoutDebugSnapshot, LayoutDebugTextRun, LayoutDebugTextSourceOrder,
+    LayoutDebugUtf8Range, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
+    OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
+    ReflowRequestRestyle, ReflowResult, ReflowStatistics, ScrollContainerQueryFlags,
+    ScrollContainerResponse, TrustedNodeAddress, with_layout_state,
 };
 use log::{debug, warn};
 use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
@@ -531,6 +531,18 @@ impl Layout for LayoutThread {
                                 restore_continuation_prefix(&mut glyphs, prefix_len);
                             }
                             Some(LayoutDebugTextRun {
+                                logical_source_order: text_fragment.sources.first().zip(text_fragment.text_ranges.first())
+                                    .filter(|(first, _)| text_fragment.sources.iter().all(|source|
+                                        (source.inline_item_index, source.shaping_result_index) ==
+                                        (first.inline_item_index, first.shaping_result_index))
+                                        && text_fragment.text_ranges.iter().all(|range| range.start < range.end)
+                                        && text_fragment.text_ranges.windows(2).all(|pair| pair[0].end <= pair[1].start))
+                                    .map(|(source, first)| LayoutDebugTextSourceOrder {
+                                        inline_item_index: source.inline_item_index,
+                                        shaping_result_index: source.shaping_result_index,
+                                        source_start: first.start,
+                                        source_end: text_fragment.text_ranges.last().unwrap().end,
+                                    }),
                                 text: format!(
                                     "{continuation_prefix}{}",
                                     text_fragment.rendered_text()

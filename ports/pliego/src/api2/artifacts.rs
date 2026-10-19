@@ -2063,6 +2063,7 @@ mod tests {
             font_warnings: vec![],
             unsupported_events: vec![],
             text_mapping_gaps: vec![],
+            document_semantics: None,
         }
     }
 

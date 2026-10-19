@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use xmp_writer::{RenditionClass, XmpWriter};
 
 use crate::configure::{PdfVersion, ValidationError};
-use crate::error::KrillaResult;
+use crate::error::{KrillaError, KrillaResult};
 use crate::interchange::metadata::Metadata;
 use crate::metadata::PageLayout;
 use crate::serialize::SerializeContext;
@@ -98,6 +98,26 @@ impl ChunkContainer {
     }
 
     pub(crate) fn finish(self, sc: &mut SerializeContext) -> KrillaResult<Pdf> {
+        if let Some(metadata) = self.metadata.as_ref().filter(|m| m.pdf_ua_identification.is_some()) {
+            metadata.validate_pdf_ua2_metadata()?;
+            let settings = sc.serialize_settings();
+            if settings.pdf_version() != PdfVersion::Pdf20 {
+                return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 requires PDF 2.0"));
+            }
+            if !settings.enable_tagging || self.non_stream.struct_tree_root.is_none() {
+                return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 requires a tag tree and enabled tagging"));
+            }
+            if !settings.xmp_metadata {
+                return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 requires XMP metadata"));
+            }
+            if settings.validators().accessibility().is_some() {
+                return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 identification cannot use the PDF/UA-1 validator"));
+            }
+            if metadata.title.as_ref().is_none_or(|s| s.trim().is_empty())
+                || metadata.language.as_ref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(KrillaError::InvalidConformanceRequest("PDF/UA-2 requires a nonempty title and language"));
+            }
+        }
         let mut remapped_ref = Ref::new(1);
         let mut remapper = HashMap::new();
 
@@ -260,7 +280,8 @@ impl ChunkContainer {
             let write_doc_title = sc
                 .serialize_settings()
                 .validators()
-                .requires_display_doc_title();
+                .requires_display_doc_title()
+                || self.metadata.as_ref().is_some_and(|m| m.pdf_ua_identification.is_some());
             let text_direction = self.metadata.as_ref().and_then(|m| m.text_direction);
 
             if write_doc_title || text_direction.is_some() {
