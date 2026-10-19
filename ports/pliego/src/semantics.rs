@@ -841,6 +841,154 @@ fn same_repeated_header(a: &Operation, b: &Operation) -> bool {
     }
 }
 
+/// Structural regression fixture, not a DOM capture or a pagination oracle.
+/// Keep one logical header row across four pages, two body groups, and a
+/// two-column footer data cell. The caller supplies real text/glyph shaping.
+#[cfg(test)]
+pub(crate) fn long_statement_table_fixture(
+    mut text: impl FnMut(&str, f64, f64) -> Operation,
+) -> (DocumentScene, DocumentSemantics) {
+    let columns = [6.0, 102.0, 382.0];
+    let headings = ["REFERENCE", "SERVICE", "AMOUNT"];
+    let pages = (0..4)
+        .map(|_| crate::Page {
+            size: crate::Size {
+                width: 600.0,
+                height: 800.0,
+            },
+            operations: headings
+                .iter()
+                .enumerate()
+                .map(|(column, heading)| text(heading, columns[column], 24.0))
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let mut scene = DocumentScene::new(pages[0].clone());
+    scene.pages = pages;
+    let child = SemanticItem::Child;
+    let content = |page_index, operation_index| {
+        SemanticItem::Content(SemanticContentRef {
+            page_index,
+            operation_index,
+        })
+    };
+    let mut nodes = vec![
+        SemanticNode {
+            id: 0,
+            parent: None,
+            role: SemanticRole::Table,
+            items: vec![child(1)],
+        },
+        SemanticNode {
+            id: 1,
+            parent: Some(0),
+            role: SemanticRole::TableRow { group: 0 },
+            items: vec![child(2), child(3), child(4)],
+        },
+    ];
+    for column in 0..3 {
+        nodes.push(SemanticNode {
+            id: (column + 2) as u32,
+            parent: Some(1),
+            role: SemanticRole::TableHeader {
+                scope: SemanticTableScope::Column,
+                headers: vec![],
+                row_span: 1,
+                col_span: 1,
+            },
+            items: vec![content(0, column)],
+        });
+    }
+    for row in 0..96 {
+        let page = row / 24;
+        let y = 48.0 + (row % 24) as f64 * 24.0;
+        let id = nodes.len() as u32;
+        nodes[0].items.push(child(id));
+        nodes.push(SemanticNode {
+            id,
+            parent: Some(0),
+            role: SemanticRole::TableRow {
+                group: if row < 48 { 1 } else { 2 },
+            },
+            items: vec![child(id + 1), child(id + 2), child(id + 3)],
+        });
+        let values = [
+            format!("TXN-{:04}", row + 1),
+            format!("Service batch {:04}", row + 1),
+            format!("${}.{:02}", (row + 1) * 125 / 100, (row + 1) * 125 % 100),
+        ];
+        for (column, value) in values.iter().enumerate() {
+            let operation = scene.pages[page].operations.len();
+            scene.pages[page]
+                .operations
+                .push(text(value, columns[column], y));
+            nodes.push(SemanticNode {
+                id: id + column as u32 + 1,
+                parent: Some(id),
+                role: SemanticRole::TableData {
+                    headers: vec![column as u32 + 2],
+                    row_span: 1,
+                    col_span: 1,
+                },
+                items: vec![content(page, operation)],
+            });
+        }
+    }
+    let footer = nodes.len() as u32;
+    nodes[0].items.push(child(footer));
+    nodes.push(SemanticNode {
+        id: footer,
+        parent: Some(0),
+        role: SemanticRole::TableRow { group: 3 },
+        items: vec![child(footer + 1), child(footer + 2)],
+    });
+    for (column, value, headers, span) in [
+        (0, "PERIOD TOTAL", vec![2, 3], 2),
+        (2, "$5820.00", vec![4], 1),
+    ] {
+        let operation = scene.pages[3].operations.len();
+        scene.pages[3]
+            .operations
+            .push(text(value, columns[column], 648.0));
+        nodes.push(SemanticNode {
+            id: nodes.len() as u32,
+            parent: Some(footer),
+            role: SemanticRole::TableData {
+                headers,
+                row_span: 1,
+                col_span: span,
+            },
+            items: vec![content(3, operation)],
+        });
+    }
+    let artifacts = (1..4)
+        .flat_map(|page_index| {
+            (0..3).map(move |column| SemanticArtifact {
+                reference: SemanticContentRef {
+                    page_index,
+                    operation_index: column,
+                },
+                kind: SemanticArtifactKind::RepeatedTableHeader {
+                    original: SemanticContentRef {
+                        page_index: 0,
+                        operation_index: column,
+                    },
+                    header: column as u32 + 2,
+                },
+            })
+        })
+        .collect();
+    (
+        scene,
+        DocumentSemantics {
+            title: "Account statement structural regression".into(),
+            language: "en-US".into(),
+            nodes,
+            artifacts,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1363,6 +1511,74 @@ mod tests {
             *row_span = 2;
         }
         assert!(d.validate(&s).is_err());
+    }
+    #[test]
+    fn long_statement_groups_merged_footer_and_repeated_headers_are_complete() {
+        let (s, d) = long_statement_table_fixture(|value, x, y| {
+            let mut operation = text();
+            if let Operation::Text { text, glyphs, .. } = &mut operation {
+                *text = value.into();
+                glyphs[0].x = x;
+                glyphs[0].y = y;
+                glyphs[0].text_range = Some(Utf8Range {
+                    start: 0,
+                    end: value.len() as u32,
+                });
+            }
+            operation
+        });
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(
+            d.nodes
+                .iter()
+                .filter(|node| matches!(node.role, SemanticRole::TableHeader { .. }))
+                .count(),
+            3
+        );
+        assert_eq!(
+            d.nodes
+                .iter()
+                .filter(|node| matches!(node.role, SemanticRole::TableData { .. }))
+                .count(),
+            290
+        );
+        for (group, expected) in [(0, 1), (1, 48), (2, 48), (3, 1)] {
+            assert_eq!(d.nodes.iter().filter(|node| matches!(node.role,SemanticRole::TableRow { group:actual } if actual==group)).count(),expected);
+        }
+        assert_eq!(d.artifacts.len(), 9);
+        let footer = d.nodes.len() - 2;
+        assert!(
+            matches!(&d.nodes[footer].role,SemanticRole::TableData { headers,col_span:2,.. } if headers==&vec![2,3])
+        );
+        for bad_headers in [vec![2], vec![3], vec![2, 4], vec![2, 3, 4]] {
+            let mut invalid = d.clone();
+            if let SemanticRole::TableData { headers, .. } = &mut invalid.nodes[footer].role {
+                *headers = bad_headers;
+            }
+            assert!(
+                invalid.validate(&s).is_err(),
+                "merged footer must include exactly both overlapped column headers"
+            );
+        }
+        let mut invalid = d.clone();
+        let last_first_body = 5 + 47 * 4 + 1;
+        if let SemanticRole::TableData { row_span, .. } = &mut invalid.nodes[last_first_body].role {
+            *row_span = 2;
+        }
+        assert!(
+            invalid.validate(&s).is_err(),
+            "span cannot cross the two tbody groups"
+        );
+        let mut invalid = d.clone();
+        if let SemanticArtifactKind::RepeatedTableHeader { header, .. } =
+            &mut invalid.artifacts[0].kind
+        {
+            *header = 3;
+        }
+        assert!(
+            invalid.validate(&s).is_err(),
+            "repeat must point to the original logical TH"
+        );
     }
     #[test]
     fn false_repeat_cannot_hide_paragraph_or_same_page_content() {

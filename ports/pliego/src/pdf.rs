@@ -1409,6 +1409,52 @@ mod semantic_pdf20_tests {
         assert_eq!(parent_tree_refs(&pdf,0),vec![reference(column),reference(row),reference(first)]);
         assert_eq!(parent_tree_refs(&pdf,1),vec![reference(second)]);
     }
+
+    #[test]
+    fn ua2_long_statement_keeps_three_logical_headers_and_merged_footer_associations() {
+        // This supplies actual ASCII glyph IDs and advances from the pinned
+        // fixture font. DOM capture and pagination are exercised separately.
+        let face=ttf_parser::Face::parse(FONT,0).unwrap();
+        let (scene,semantics)=crate::semantics::long_statement_table_fixture(|value,x,y| {
+            let mut cursor=x;
+            let glyphs=value.char_indices().map(|(start,character)| {
+                let glyph=face.glyph_index(character).unwrap();
+                let advance=f64::from(face.glyph_hor_advance(glyph).unwrap())*11.0/f64::from(face.units_per_em());
+                let item=Glyph { id:u32::from(glyph.0),x:cursor,y,advance,
+                    text_range:Some(Utf8Range { start:start as u32,end:(start+character.len_utf8()) as u32 }) };
+                cursor+=advance; item
+            }).collect();
+            Operation::Text { text:value.into(),font:"fixture-font".into(),font_size:11.0,
+                color:Color::default(),glyphs,meta:OperationMeta::default() }
+        });
+        let bytes=render_document_pdf_ua2_with_semantics(&scene,font,|_|None,&semantics).unwrap();
+        output_extended_fixture("long-statement-structure.pdf",&bytes);
+        let pdf=String::from_utf8_lossy(&bytes);
+        let objects=pdf.split("endobj").collect::<Vec<_>>();
+        assert_eq!(objects.iter().filter(|object| has_name(object,"S","Table")).count(),1);
+        assert_eq!(objects.iter().filter(|object| has_name(object,"S","TR")).count(),98);
+        let headers=objects.iter().filter(|object| has_name(object,"S","TH")).collect::<Vec<_>>();
+        assert_eq!(headers.len(),3,"paint repeats do not duplicate logical TH nodes");
+        assert!(headers.iter().all(|object| has_name(object,"Scope","Column")));
+        let data=objects.iter().filter(|object| has_name(object,"S","TD")).collect::<Vec<_>>();
+        assert_eq!(data.len(),290);
+        let id=|value| format!("(pliego-semantic-{value})");
+        let expected_footer=format!("[{}{}]",id(2),id(3));
+        let merged=data.iter().filter(|object| value_after_key(object,"ColSpan").is_some_and(|value| value.starts_with('2'))).collect::<Vec<_>>();
+        assert_eq!(merged.len(),1);
+        assert!(compact(value_after_key(merged[0],"Headers").unwrap()).starts_with(&expected_footer));
+        for (page,expected) in [75,72,72,74].into_iter().enumerate() {
+            assert_eq!(parent_tree_refs(&pdf,page).len(),expected,"repeated header artifacts own no MCIDs");
+        }
+        let ordinary=render_document_pdf(&scene,font,|_|None).unwrap();
+        assert!(ordinary.starts_with(b"%PDF-1.7"));
+        assert!(!String::from_utf8_lossy(&ordinary).contains("/StructTreeRoot"));
+        let mut invalid=semantics.clone();
+        let footer=invalid.nodes.len()-2;
+        if let SemanticRole::TableData { headers,.. }=&mut invalid.nodes[footer].role { headers.pop(); }
+        assert!(matches!(render_document_pdf_ua2_with_semantics(&scene,font,|_|None,&invalid),
+            Err(PdfError::InvalidSemantics(_))),"export rejects incomplete merged-footer header associations");
+    }
 }
 
 /// Coalesce per-character shaping ranges into PDF extraction units. Positioned marks inside an

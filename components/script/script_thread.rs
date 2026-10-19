@@ -1022,6 +1022,9 @@ fn retained_author_semantics(
     let mut all_ids = FxHashSet::default();
     let mut suppressed = FxHashSet::default();
     let mut link_tags = Vec::new();
+    let mut thead_groups = FxHashSet::default();
+    let mut auto_headers = FxHashSet::default();
+    let mut explicit_header_attributes = FxHashSet::default();
     for node in document
         .upcast::<Node>()
         .traverse_preorder(ShadowIncluding::Yes)
@@ -1112,6 +1115,7 @@ fn retained_author_semantics(
                 "a" => attr.as_ref() == "href",
                 "ol" => matches!(attr.as_ref(), "start" | "reversed" | "type"),
                 "li" => attr.as_ref() == "value",
+                "col" | "colgroup" => attr.as_ref() == "span",
                 "th" | "td" => matches!(attr.as_ref(), "headers" | "rowspan" | "colspan" | "scope"),
                 _ => false,
             };
@@ -1178,6 +1182,43 @@ fn retained_author_semantics(
             "tr" => "table-row",
             "th" => "table-header",
             "td" => "table-data",
+            "colgroup" | "col" => {
+                use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+                let direct = node.ancestors().next();
+                inspected += 1;
+                let valid_parent = direct.as_ref().and_then(|node| node.downcast::<Element>())
+                    .is_some_and(|parent| *parent.namespace() == ns!(html) &&
+                        if name == "colgroup" { parent.local_name().as_ref() == "table" }
+                        else { parent.local_name().as_ref() == "colgroup" });
+                if inspected > 262144 || !valid_parent {
+                    result.unsupported.push("column descriptor has invalid table placement");
+                    return result;
+                }
+                let span = element.get_attribute_string_value(&LocalName::from("span"));
+                if span.as_ref().is_some_and(|value| value.parse::<u32>().ok().is_none_or(|n| n == 0 || n > 1000)) {
+                    result.unsupported.push("column descriptor span is invalid or unsupported");
+                    return result;
+                }
+                let mut child_columns = 0usize;
+                for descendant in node.traverse_preorder(ShadowIncluding::Yes).skip(1) {
+                    inspected += 1;
+                    if inspected > 262144 { result.unsupported.push("semantic DOM budget"); return result; }
+                    if let Some(child) = descendant.downcast::<Element>() {
+                        if name != "colgroup" || *child.namespace() != ns!(html) || child.local_name().as_ref() != "col" {
+                            result.unsupported.push("column descriptor has authored content"); return result;
+                        }
+                        child_columns += 1;
+                    } else if descendant.GetNodeValue().is_some_and(|value| !value.trim().is_empty()) {
+                        result.unsupported.push("column descriptor has authored content"); return result;
+                    }
+                }
+                if span.is_some() && child_columns > 0 {
+                    result.unsupported.push("column group span conflicts with child columns"); return result;
+                }
+                // Column descriptors carry layout authority, never logical PDF content.
+                // Their attributes are still checked individually by the outer traversal.
+                continue;
+            },
             "thead" | "tbody" | "tfoot" => {
                 let Some(table) = table else {
                     result.unsupported.push("row group without table");
@@ -1185,6 +1226,7 @@ fn retained_author_semantics(
                 };
                 let next = next_group.entry(table).or_default();
                 row_groups.insert(node.to_opaque().id(), *next);
+                if name == "thead" { thead_groups.insert((table, *next)); }
                 *next += 1;
                 continue;
             },
@@ -1294,6 +1336,9 @@ fn retained_author_semantics(
                 result.unsupported.push("table header reference budget");
                 return result;
             }
+            if element.get_attribute_string_value(&LocalName::from("headers")).is_some() {
+                explicit_header_attributes.insert(id);
+            }
             entry.headers = header_names
                 .split_ascii_whitespace()
                 .map(str::to_owned)
@@ -1325,6 +1370,7 @@ fn retained_author_semantics(
                 {
                     Some("row") => entry.scope = Some("row".into()),
                     Some("col") => entry.scope = Some("column".into()),
+                    None => { auto_headers.insert(id); },
                     _ => {
                         result
                             .unsupported
@@ -1368,6 +1414,40 @@ fn retained_author_semantics(
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            if rows.iter().any(|row| result.nodes[*row as usize].items.iter().any(|item| matches!(item, LayoutDebugSemanticItem::Child{id} if auto_headers.contains(id)))) {
+                // A deliberately narrow HTML auto-header case: one leading THEAD row
+                // of unit TH cells, followed only by ordinary TD rows of equal width.
+                // Explicit headers (including headers="") disable this inference.
+                let first = rows.first().copied();
+                let mut width = None;
+                let mut inferred = Vec::new();
+                for (index, row) in rows.iter().copied().enumerate() {
+                    inspected += 1;
+                    if inspected > 262144 { result.unsupported.push("semantic DOM budget"); return result; }
+                    let entry = &result.nodes[row as usize];
+                    let leading = index == 0 && thead_groups.contains(&(table, entry.group));
+                    if index > 0 && first.is_some_and(|first| result.nodes[first as usize].group == entry.group) {
+                        result.unsupported.push("auto table headers require a single leading header row"); return result;
+                    }
+                    let mut columns = 0u32;
+                    for item in &entry.items {
+                        inspected += 1;
+                        if inspected > 262144 { result.unsupported.push("semantic DOM budget"); return result; }
+                        let LayoutDebugSemanticItem::Child{id} = item else { result.unsupported.push("auto header grid has non-cell content"); return result; };
+                        let cell = &result.nodes[*id as usize];
+                        if cell.row_span != 1 || explicit_header_attributes.contains(id) ||
+                            (leading && (cell.role != "table-header" || cell.col_span != 1 || cell.scope.as_deref().is_some_and(|scope| scope != "column"))) ||
+                            (!leading && cell.role != "table-data") {
+                            result.unsupported.push("auto table headers are ambiguous or explicitly overridden"); return result;
+                        }
+                        columns = match columns.checked_add(cell.col_span) { Some(n) if n <= 16384 => n, _ => { result.unsupported.push("table grid budget"); return result; } };
+                        if auto_headers.contains(id) { inferred.push(*id); }
+                    }
+                    if index == 0 { if !leading || columns == 0 { result.unsupported.push("auto table headers require leading THEAD"); return result; } width = Some(columns); }
+                    else if width != Some(columns) { result.unsupported.push("auto header table grid is irregular"); return result; }
+                }
+                for id in inferred { result.nodes[id as usize].scope = Some("column".into()); }
+            }
             let mut ends = vec![rows.len(); rows.len()];
             let mut group_end = rows.len();
             for index in (0..rows.len()).rev() {

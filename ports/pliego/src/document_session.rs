@@ -6489,6 +6489,9 @@ document.fonts.ready.then(() => {
             "link-unsupported-target",
             "business-operations",
             "business-statement",
+            "table-auto-mixed-header",
+            "table-auto-empty-headers",
+            "table-column-conflict",
         ] {
             let output = run_isolated_test(
                 "document_session::tests::isolated_author_semantics_fixture",
@@ -6561,6 +6564,9 @@ document.fonts.ready.then(() => {
         let cross_page_label=(0..100).map(|index|format!("LinkWord{index:03}")).collect::<Vec<_>>().join(" ");
         let cross_page_body=format!("<h1>Cross page</h1><p><a href='https://example.test/cross-page'>{cross_page_label}</a></p>");
         let body = match case.as_str() {
+            "table-auto-mixed-header" => "<h1>Ambiguous</h1><table><thead><tr><th>A</th><td>B</td></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
+            "table-auto-empty-headers" => "<h1>Explicit empty headers</h1><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td headers=''>C</td><td>D</td></tr></tbody></table>",
+            "table-column-conflict" => "<h1>Columns</h1><table><colgroup span='2'><col></colgroup><thead><tr><th scope='col'>A</th><th scope='col'>B</th></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
             "link-cross-page" => cross_page_body.as_str(),
             "section-links" => "<section><h1>Links</h1><p>Before <a href='https://example.test/long'>Long caf&#233; linked words wrap across lines</a> after.</p><section><p><a href='mailto:accounts@example.test'>Mail accounts</a></p><a href='https://example.test/image'><img src='image.png' alt='Linked tile description'></a></section></section>",
             "href-less-anchor" => "<h1>Anchor</h1><p>Before <a>plain text</a> after.</p>",
@@ -6716,6 +6722,65 @@ document.fonts.ready.then(() => {
             &capture.capture.scene.normalized_json().unwrap(),
         );
         match case.as_str() {
+            "business-statement" => {
+                use pliego::semantics::{SemanticArtifactKind, SemanticItem, SemanticRole, SemanticTableScope};
+                let semantics=capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
+                let text_for=|node: &pliego::semantics::SemanticNode| node.content().map(|r|match &capture.capture.scene.pages[r.page_index].operations[r.operation_index] {
+                    Operation::Text{text,..}=>text.as_str(), _=>panic!("statement cell must retain authored text"),
+                }).collect::<String>();
+                let tables=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::Table)).collect::<Vec<_>>();
+                assert_eq!(tables.len(),1);
+                let rows=tables[0].items.iter().map(|item|match item {SemanticItem::Child(id)=>&semantics.nodes[*id as usize],_=>panic!("table must own rows")}).collect::<Vec<_>>();
+                assert_eq!(rows.len(),98);
+                let groups=rows.iter().map(|row|match row.role{SemanticRole::TableRow{group}=>group,_=>panic!("table child must be row")}).collect::<Vec<_>>();
+                assert_eq!(groups, [vec![0],vec![1;48],vec![2;48],vec![3]].concat());
+                let cells_for=|row: &pliego::semantics::SemanticNode| row.items.iter().map(|item|match item {SemanticItem::Child(id)=>&semantics.nodes[*id as usize],_=>panic!("row must own cells")}).collect::<Vec<_>>();
+                let headers=cells_for(rows[0]);
+                assert_eq!(headers.len(),3);
+                let header_ids=headers.iter().map(|node|node.id).collect::<Vec<_>>();
+                for (header,label) in headers.iter().zip(["REFERENCE","SERVICE","AMOUNT"]) {
+                    assert!(matches!(&header.role,SemanticRole::TableHeader{scope:SemanticTableScope::Column,headers,row_span:1,col_span:1} if headers.is_empty()));
+                    assert_eq!(text_for(header),label);
+                }
+                // HTML Auto headers are represented by Scope=Column and the retained grid,
+                // not synthesized author IDs or explicit Headers attributes.
+                let effective_headers=|row: &pliego::semantics::SemanticNode| {
+                    let mut column=0usize;
+                    let associations=cells_for(row).into_iter().map(|cell| {
+                        let span=match &cell.role {
+                            SemanticRole::TableData{headers,row_span:1,col_span} if headers.is_empty()=>*col_span as usize,
+                            _=>panic!("Auto table data must retain implicit, non-rowspanning cells"),
+                        };
+                        let end=column.checked_add(span).unwrap();assert!(end<=header_ids.len());
+                        let result=header_ids[column..end].to_vec();column=end;result
+                    }).collect::<Vec<_>>();
+                    assert_eq!(column,header_ids.len());associations
+                };
+                for (index,row) in rows[1..97].iter().enumerate() {
+                    let cells=cells_for(row);assert_eq!(cells.len(),3);
+                    for cell in &cells {
+                        assert!(matches!(&cell.role,SemanticRole::TableData{headers,row_span:1,col_span:1} if headers.is_empty()));
+                    }
+                    assert_eq!(effective_headers(row),header_ids.iter().map(|id|vec![*id]).collect::<Vec<_>>());
+                    assert_eq!(text_for(cells[0]),format!("TXN-{:04}",index+1));
+                    assert_eq!(text_for(cells[1]),format!("Service batch {:04}",index+1));
+                    assert_eq!(text_for(cells[2]),format!("${:.2}",(index+1) as f64*1.25));
+                }
+                let footer=cells_for(rows[97]);assert_eq!(footer.len(),2);
+                assert!(matches!(&footer[0].role,SemanticRole::TableData{headers,row_span:1,col_span:2} if headers.is_empty()));
+                assert!(matches!(&footer[1].role,SemanticRole::TableData{headers,row_span:1,col_span:1} if headers.is_empty()));
+                assert_eq!(effective_headers(rows[97]),vec![header_ids[..2].to_vec(),vec![header_ids[2]]]);
+                assert_eq!(text_for(footer[0]),"PERIOD TOTAL");assert_eq!(text_for(footer[1]),"$5820.00");
+                assert_eq!(capture.capture.scene.pages.len(),5,"untouched corpus pagination must remain stable");
+                let repeats=semantics.artifacts.iter().filter(|artifact|matches!(&artifact.kind,SemanticArtifactKind::RepeatedTableHeader{header,..} if header_ids.contains(header))).count();
+                assert!(repeats>=9,"the three original headers must retain repeated-page artifact ownership");
+                let links=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::Link{..})).collect::<Vec<_>>();assert_eq!(links.len(),1);
+                assert!(matches!(&links[0].role,SemanticRole::Link{target} if target=="mailto:accounts@example.test"));
+                assert_eq!(semantics.link_label(&capture.capture.scene,links[0].id).unwrap(),"CONTACT-ACCOUNTS");
+                write_new("semantics.json",&serde_json::to_vec_pretty(semantics).unwrap());
+                write_new("ua2-candidate.pdf",&semantic_pdf?);
+                write_new("tagged-only.pdf",&capture.render_pdf_with_author_semantics()?);
+            },
             "section-links" | "link-cross-page" | "href-less-anchor" | "business-operations" => {
                 use pliego::semantics::{SemanticItem,SemanticRole};
                 let semantics=capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
