@@ -15,7 +15,7 @@ use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::values::generics::counters::{Content, ContentItem};
 use style::values::specified::Quotes;
-use web_atoms::LocalName;
+use web_atoms::{LocalName, local_name, ns};
 
 use crate::context::LayoutContext;
 use crate::dom::{BoxSlot, LayoutBox, NodeExt};
@@ -33,6 +33,8 @@ pub(crate) struct NodeAndStyleInfo<'dom> {
     pub style: ServoArc<ComputedValues>,
     /// Transient metadata for generated content; never inferred from literal text.
     pub page_counter: Option<PageCounterKind>,
+    /// Actual HTML list ordinal, resolved before parallel marker construction.
+    pub list_item_ordinal: Option<i64>,
 }
 
 impl<'dom> NodeAndStyleInfo<'dom> {
@@ -41,6 +43,7 @@ impl<'dom> NodeAndStyleInfo<'dom> {
             node,
             style,
             page_counter: None,
+            list_item_ordinal: None,
         }
     }
 
@@ -59,6 +62,7 @@ impl<'dom> NodeAndStyleInfo<'dom> {
             node: element.as_node(),
             style,
             page_counter: None,
+            list_item_ordinal: self.list_item_ordinal,
         })
     }
 }
@@ -133,12 +137,51 @@ fn traverse_children_of<'dom>(
         traverse_eager_pseudo_element(PseudoElement::Before, parent_element_info, context, handler);
     }
 
+    let parent = parent_element_info.node.as_html_element();
+    let ordered = parent.is_some_and(|parent| parent.local_name() == &local_name!("ol"));
+    let reversed = ordered
+        && parent
+            .is_some_and(|parent| parent.attribute(&ns!(), &local_name!("reversed")).is_some());
+    let start = parent.filter(|_| ordered).and_then(|parent| {
+        parent
+            .attribute_as_str(&ns!(), &local_name!("start"))
+            .and_then(crate::lists::parse_html_list_integer)
+    });
+    let item_count = if reversed && start.is_none() {
+        parent_element_info
+            .node
+            .flat_tree_children()
+            .filter(|child| {
+                child
+                    .as_html_element()
+                    .is_some_and(|element| element.local_name() == &local_name!("li"))
+                    && child.style(&context.style_context).get_box().display.is_list_item()
+            })
+            .count()
+    } else {
+        0
+    };
+    let mut counter = crate::lists::HtmlListCounter::new(start, reversed, item_count);
     for child in parent_element_info.node.flat_tree_children() {
         if child.is_text_node() {
             let info = NodeAndStyleInfo::new(child, child.style(&context.style_context));
             handler.handle_text(&info, child.text_content());
         } else if child.is_element() {
-            traverse_element(child, context, handler);
+            let ordinal = child
+                .as_html_element()
+                .filter(|element| element.local_name() == &local_name!("li"))
+                .filter(|_| child.style(&context.style_context).get_box().display.is_list_item())
+                .map(|element| {
+                    let value = ordered
+                        .then(|| {
+                            element
+                                .attribute_as_str(&ns!(), &local_name!("value"))
+                                .and_then(crate::lists::parse_html_list_integer)
+                        })
+                        .flatten();
+                    counter.next(value)
+                });
+            traverse_element(child, context, handler, ordinal);
         }
     }
 
@@ -151,9 +194,11 @@ fn traverse_element<'dom>(
     element: ServoLayoutNode<'dom>,
     context: &LayoutContext,
     handler: &mut impl TraversalHandler<'dom>,
+    list_item_ordinal: Option<i64>,
 ) {
     let style = element.style(&context.style_context);
-    let info = NodeAndStyleInfo::new(element, style);
+    let mut info = NodeAndStyleInfo::new(element, style);
+    info.list_item_ordinal = list_item_ordinal;
 
     match Display::from(info.style.get_box().display) {
         Display::None => {},
@@ -251,8 +296,8 @@ fn traverse_pseudo_element_contents<'dom>(
                 };
                 // `display` is not inherited, so we get the initial value
                 debug_assert!(
-                    Display::from(anonymous_info.style.get_box().display) ==
-                        Display::GeneratingBox(display_inline)
+                    Display::from(anonymous_info.style.get_box().display)
+                        == Display::GeneratingBox(display_inline)
                 );
                 handler.handle_element(
                     anonymous_info,
@@ -275,9 +320,9 @@ impl Contents {
         let is_widget = matches!(
             node.type_id(),
             Some(LayoutNodeType::Element(
-                LayoutElementType::HTMLInputElement |
-                    LayoutElementType::HTMLSelectElement |
-                    LayoutElementType::HTMLTextAreaElement
+                LayoutElementType::HTMLInputElement
+                    | LayoutElementType::HTMLSelectElement
+                    | LayoutElementType::HTMLTextAreaElement
             ))
         );
         if is_widget {

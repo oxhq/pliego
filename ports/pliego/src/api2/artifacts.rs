@@ -2,11 +2,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Inactive canonical profile-null artifact encoding.
+//! Canonical profile-null and explicit PDF/UA-2 semantic artifact encoding.
 //!
-//! This module is test-only until the complete scene, PDF, bundle, result, and publication path is
-//! proven. It consumes only final-operation-aligned fixed-point authority and fails instead of
-//! recovering geometry from the API 1 floating-point scene.
+//! Export consumes only final-operation-aligned fixed-point authority and fails
+//! instead of recovering geometry from the API 1 floating-point scene. Explicit
+//! semantic export replays the public resource; publication must independently
+//! establish conformance evidence for the exact output.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,7 +18,10 @@ use pliego::capture::{
     CapturedFontInstance, CapturedOperationAuthority, CapturedPageAppUnits,
     CapturedPageStyleSource, CapturedRectAppUnits, SceneCapture,
 };
-use pliego::pdf::{PdfFontResource, PdfFontVariation, render_document_pdf};
+use pliego::pdf::{
+    PdfFontResource, PdfFontVariation, render_document_pdf, render_document_pdf_ua2_with_semantics,
+};
+use pliego::semantics::DocumentSemantics;
 use pliego::raster::{
     RESOLUTION_MAX_PAGE_PIXELS, RasterFontResource, RasterFontVariation, RasterPageResolution,
     render_page_png_with_images_at_resolution, render_pages_png_with_images,
@@ -31,8 +35,12 @@ use sha2::{Digest, Sha256};
 
 use super::{closed_object, hex_lower, required, validate_request};
 
+#[path = "ua2_semantics.rs"]
+mod ua2_semantics;
+
 const SCENE_MEDIA_TYPE: &str = "application/vnd.pliego.document-scene+json";
 const FONT_MEDIA_TYPE: &str = "application/octet-stream";
+pub(crate) const DOCUMENT_SEMANTICS_MEDIA_TYPE: &str = ua2_semantics::MEDIA_TYPE;
 
 // Private development admission settings, not throughput or codec-size guarantees.
 const PREVIEW_MAX_PAGES: usize = 100;
@@ -84,7 +92,7 @@ struct PublicDocumentScene {
     version: u32,
     app_units_per_css_px: u32,
     request_page: PublicRequestPage,
-    semantic_layer: Option<()>,
+    semantic_layer: Option<ua2_semantics::SemanticLayerRef>,
     pages: Vec<PublicPage>,
 }
 
@@ -434,10 +442,58 @@ pub(crate) fn encode_profile_null_scene<'a>(
     })
 }
 
+/// Encode the retained author-semantic checkpoint using the same fixed-point
+/// public scene as the ordinary codec. This function does not establish PDF/UA
+/// conformance; publication still needs evidence for the exact emitted PDF.
+pub(crate) fn encode_profile_scene<'a>(
+    request: &Value,
+    capture: &SceneCapture,
+    semantics: &DocumentSemantics,
+    resolve_image: impl FnMut(&str) -> Option<&'a [u8]>,
+) -> Result<EncodedProfileNullScene, ArtifactError> {
+    validate_request(request).map_err(ArtifactError::new)?;
+    ua2_semantics::Profile::from_request(&request["profile"])?;
+    match capture.document_semantics.as_ref() {
+        Some(Ok(retained)) if retained == semantics => {},
+        Some(Err(error)) => {
+            return Err(ArtifactError::new(format!("retained author semantics were rejected: {error}")));
+        },
+        _ => return Err(ArtifactError::new("semantic encoding requires the retained author checkpoint")),
+    }
+    // Reuse the existing ordinary encoder without changing its admission or
+    // byte encoding. The private capture scene is never passed to PDF export.
+    let mut ordinary_request = request.clone();
+    ordinary_request["profile"] = Value::Null;
+    let mut encoded = encode_profile_null_scene(&ordinary_request, capture, resolve_image)?;
+    let canonical = decode_pdf_adapter_input(&encoded)?;
+    let semantic_bytes = ua2_semantics::encode(semantics, &canonical.scene)?;
+    let resource = content_address(&semantic_bytes);
+    bind_resource(
+        &mut encoded.resources,
+        &resource,
+        DOCUMENT_SEMANTICS_MEDIA_TYPE,
+        &semantic_bytes,
+        "semantic layer",
+    )?;
+    let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes)
+        .map_err(|error| ArtifactError::new(format!("cannot bind semantic layer: {error}")))?;
+    public.semantic_layer = Some(ua2_semantics::SemanticLayerRef::new(resource));
+    encoded.bytes = serde_json::to_vec(&public)
+        .map_err(|error| ArtifactError::new(format!("cannot encode semantic scene: {error}")))?;
+    encoded.bytes.push(b'\n');
+    encoded.sha256 = content_address(&encoded.bytes);
+    // The public replay is the last admission boundary even for a newly captured
+    // checkpoint. No capture-time-only semantics bypass this validation.
+    decode_pdf_adapter_input(&encoded)?;
+    Ok(encoded)
+}
+
 #[derive(Debug)]
 struct PdfAdapterInput {
     scene: DocumentScene,
     fonts: BTreeMap<String, PdfFontBinding>,
+    semantics: Option<DocumentSemantics>,
+    semantic_resource: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -454,6 +510,9 @@ pub(crate) fn render_profile_null_pdf(
     encoded: &EncodedProfileNullScene,
 ) -> Result<Vec<u8>, ArtifactError> {
     let input = decode_pdf_adapter_input(encoded)?;
+    if input.semantics.is_some() {
+        return Err(ArtifactError::new("semantic scene requires explicit profile PDF export"));
+    }
     render_document_pdf(
         &input.scene,
         |identity| {
@@ -474,6 +533,42 @@ pub(crate) fn render_profile_null_pdf(
         },
     )
     .map_err(|error| ArtifactError::new(format!("canonical scene PDF rendering failed: {error}")))
+}
+
+/// Replay the exact canonical scene and semantic resource before explicit UA-2
+/// export. There is no fallback to the ordinary PDF or capture-time geometry.
+pub(crate) fn render_profile_pdf(
+    encoded: &EncodedProfileNullScene,
+) -> Result<Vec<u8>, ArtifactError> {
+    let input = decode_pdf_adapter_input(encoded)?;
+    let semantics = input.semantics.as_ref()
+        .ok_or_else(|| ArtifactError::new("profile PDF export requires a semantic layer"))?;
+    render_document_pdf_ua2_with_semantics(
+        &input.scene,
+        |identity| {
+            let binding = input.fonts.get(identity)?;
+            let resource = encoded.resources.get(&binding.resource)?;
+            Some(PdfFontResource {
+                bytes: &resource.bytes,
+                face_index: binding.face_index,
+                variations: &binding.variations,
+                synthetic_bold: binding.synthetic_bold,
+            })
+        },
+        |resource| encoded.resources.get(resource).map(|entry| entry.bytes.as_slice()),
+        semantics,
+    )
+    .map_err(|error| ArtifactError::new(format!("canonical semantic scene PDF rendering failed: {error}")))
+}
+
+/// Identify the semantic resource only after strict canonical scene/resource
+/// replay. Evidence resources are separate result authority and must already be
+/// verified and removed from this scene-consumed closure by their caller.
+pub(crate) fn profile_semantic_resource(
+    encoded: &EncodedProfileNullScene,
+) -> Result<String, ArtifactError> {
+    decode_pdf_adapter_input(encoded)?.semantic_resource
+        .ok_or_else(|| ArtifactError::new("profile scene requires a semantic layer"))
 }
 
 /// Produce structural native PNG pages from the same strict public v2 bytes and resource
@@ -513,6 +608,7 @@ pub(crate) fn render_profile_null_preview(
     // Reject unsupported images before rendering any page.
     for resource in encoded.resources.values() {
         if resource.media_type != FONT_MEDIA_TYPE
+            && resource.media_type != DOCUMENT_SEMANTICS_MEDIA_TYPE
             && !matches!(resource.media_type, "image/png" | "image/jpeg")
         {
             return Err(ArtifactError::new(format!(
@@ -607,6 +703,7 @@ pub(crate) fn render_profile_null_preview_resolution(
         .collect();
     for resource in encoded.resources.values() {
         if resource.media_type != FONT_MEDIA_TYPE
+            && resource.media_type != DOCUMENT_SEMANTICS_MEDIA_TYPE
             && !matches!(resource.media_type, "image/png" | "image/jpeg")
         {
             return Err(ArtifactError::new(format!(
@@ -867,6 +964,30 @@ fn public_scene_to_pdf_input(
         });
     }
 
+    let scene = DocumentScene {
+        schema: pliego::SCHEMA.into(),
+        version: pliego::SCHEMA_VERSION,
+        pages,
+    };
+    let (semantics, semantic_resource) = match &public.semantic_layer {
+        Some(layer) => {
+            layer.validate()?;
+            require_pdf_resource(
+                &layer.resource,
+                DOCUMENT_SEMANTICS_MEDIA_TYPE,
+                "semantic layer",
+                resources,
+                &mut required_resources,
+            )?;
+            let document = ua2_semantics::decode(
+                layer,
+                &resources[&layer.resource].bytes,
+                &scene,
+            )?;
+            (Some(document), Some(layer.resource.clone()))
+        },
+        None => (None, None),
+    };
     if let Some(resource) = resources
         .keys()
         .find(|resource| !required_resources.contains_key(*resource))
@@ -882,12 +1003,10 @@ fn public_scene_to_pdf_input(
     }
 
     Ok(PdfAdapterInput {
-        scene: DocumentScene {
-            schema: pliego::SCHEMA.into(),
-            version: pliego::SCHEMA_VERSION,
-            pages,
-        },
+        scene,
         fonts,
+        semantics,
+        semantic_resource,
     })
 }
 
@@ -1113,7 +1232,7 @@ fn require_pdf_resource(
             body.media_type
         )));
     }
-    if media_type != FONT_MEDIA_TYPE &&
+    if media_type != FONT_MEDIA_TYPE && media_type != DOCUMENT_SEMANTICS_MEDIA_TYPE &&
         image_media_type(&body.bytes).map(PublicImageMediaType::as_str) != Some(media_type)
     {
         return Err(ArtifactError::new(format!(
@@ -2086,6 +2205,174 @@ mod tests {
         encoded.bytes = serde_json::to_vec(public).unwrap();
         encoded.bytes.push(b'\n');
         encoded.sha256 = content_address(&encoded.bytes);
+    }
+
+    fn semantic_capture() -> (SceneCapture, DocumentSemantics) {
+        use pliego::semantics::{
+            SemanticArtifact, SemanticArtifactKind, SemanticContentRef, SemanticItem,
+            SemanticNode, SemanticRole,
+        };
+        let mut capture = fixture_capture();
+        // Links are outside the admitted author vocabulary. Keep one text,
+        // one explicit decoration and one image with an authored alternative.
+        capture.scene.pages[0].operations.truncate(3);
+        capture.fixed_point_authority.page_operations[0].truncate(3);
+        let font_resource = content_address(PDF_FONT_BYTES);
+        capture.font_resources = vec![CapturedFontResource {
+            resource: font_resource.clone(),
+            bytes_base64: BASE64_STANDARD.encode(PDF_FONT_BYTES),
+        }];
+        capture.font_instances[0].resource = font_resource;
+        capture.font_instances[0].face_index = 0;
+        capture.font_instances[0].variations.clear();
+        capture.font_instances[0].synthetic_bold = false;
+        let reference = |operation_index| SemanticContentRef { page_index: 0, operation_index };
+        let semantics = DocumentSemantics {
+            title: "Canonical semantic checkpoint".into(),
+            language: "en".into(),
+            nodes: vec![
+                SemanticNode {
+                    id: 0, parent: None, role: SemanticRole::Paragraph,
+                    items: vec![SemanticItem::Content(reference(0))],
+                },
+                SemanticNode {
+                    id: 1, parent: None, role: SemanticRole::Figure { alt: "Caf\u{e9} mark".into() },
+                    items: vec![SemanticItem::Content(reference(2))],
+                },
+            ],
+            artifacts: vec![SemanticArtifact { reference: reference(1), kind: SemanticArtifactKind::Decoration }],
+        };
+        capture.document_semantics = Some(Ok(semantics.clone()));
+        (capture, semantics)
+    }
+
+    fn semantic_request() -> Value {
+        let mut request: Value = serde_json::from_slice(REQUEST).unwrap();
+        request["profile"] = serde_json::json!({"schema":"pliego.profile.pdfua2-2024","version":1});
+        request
+    }
+
+    fn semantic_encoded_scene() -> EncodedProfileNullScene {
+        let (capture, semantics) = semantic_capture();
+        encode_profile_scene(&semantic_request(), &capture, &semantics, |_| None).unwrap()
+    }
+
+    fn replace_semantic_bytes(encoded: &mut EncodedProfileNullScene, bytes: Vec<u8>) {
+        let mut public: PublicDocumentScene = serde_json::from_slice(&encoded.bytes).unwrap();
+        let layer = public.semantic_layer.as_mut().unwrap();
+        encoded.resources.remove(&layer.resource).unwrap();
+        layer.resource = content_address(&bytes);
+        encoded.resources.insert(layer.resource.clone(), EncodedResource {
+            media_type: DOCUMENT_SEMANTICS_MEDIA_TYPE, bytes,
+        });
+        replace_public_scene(encoded, &public);
+    }
+
+    #[test]
+    fn semantic_profile_requires_exact_profile_and_retained_author_checkpoint() {
+        let (mut capture, semantics) = semantic_capture();
+        let mut request = semantic_request();
+        assert!(encode_profile_null_scene(&request, &capture, |_| None).is_err());
+        request["profile"]["version"] = Value::from(2);
+        assert!(encode_profile_scene(&request, &capture, &semantics, |_| None).is_err());
+        request["profile"] = Value::Null;
+        assert!(encode_profile_scene(&request, &capture, &semantics, |_| None).is_err());
+        capture.document_semantics = None;
+        assert!(encode_profile_scene(&semantic_request(), &capture, &semantics, |_| None).is_err());
+        capture.document_semantics = Some(Ok(semantics.clone()));
+        let mut changed = semantics.clone();
+        changed.title.push_str(" changed");
+        assert!(encode_profile_scene(&semantic_request(), &capture, &changed, |_| None).is_err());
+    }
+
+    #[test]
+    fn semantic_profile_replays_actual_model_from_exact_public_resource_closure() {
+        let encoded = semantic_encoded_scene();
+        let public: Value = serde_json::from_slice(&encoded.bytes).unwrap();
+        let resource = profile_semantic_resource(&encoded).unwrap();
+        assert_eq!(public["semantic_layer"], serde_json::json!({
+            "schema":"pliego.document-semantics.pdfua2-2024", "version":1,
+            "profile":{"schema":"pliego.profile.pdfua2-2024","version":1},
+            "resource":resource, "media_type":DOCUMENT_SEMANTICS_MEDIA_TYPE,
+        }));
+        let body = &encoded.resources[&resource];
+        assert_eq!(content_address(&body.bytes), resource);
+        assert_eq!(body.media_type, DOCUMENT_SEMANTICS_MEDIA_TYPE);
+        assert!(body.bytes.ends_with(b"\n"));
+        let resource_json: Value = serde_json::from_slice(&body.bytes).unwrap();
+        assert_eq!(resource_json["document"]["nodes"][1]["role"]["alt"], "Caf\u{e9} mark");
+        assert_eq!(decode_pdf_adapter_input(&encoded).unwrap().semantics, Some(semantic_capture().1));
+        assert!(render_profile_null_pdf(&encoded).is_err());
+        assert!(render_profile_pdf(&renderable_encoded_scene()).is_err());
+    }
+
+    #[test]
+    fn semantic_profile_rejects_missing_forged_extra_or_wrong_media_resources() {
+        let encoded = semantic_encoded_scene();
+        let resource = profile_semantic_resource(&encoded).unwrap();
+        let mut missing = encoded.clone();
+        missing.resources.remove(&resource);
+        assert!(decode_pdf_adapter_input(&missing).is_err());
+        let mut forged = encoded.clone();
+        forged.resources.get_mut(&resource).unwrap().bytes.push(b' ');
+        assert!(decode_pdf_adapter_input(&forged).is_err());
+        let mut wrong_media = encoded.clone();
+        wrong_media.resources.get_mut(&resource).unwrap().media_type = FONT_MEDIA_TYPE;
+        assert!(decode_pdf_adapter_input(&wrong_media).is_err());
+        let mut extra = encoded.clone();
+        extra.resources.insert(content_address(b"{}\n"), EncodedResource {
+            media_type: DOCUMENT_SEMANTICS_MEDIA_TYPE, bytes: b"{}\n".to_vec(),
+        });
+        assert!(decode_pdf_adapter_input(&extra).is_err());
+    }
+
+    #[test]
+    fn semantic_profile_rehash_cannot_hide_noncanonical_unknown_or_invalid_model() {
+        let encoded = semantic_encoded_scene();
+        let resource = profile_semantic_resource(&encoded).unwrap();
+        let original = String::from_utf8(encoded.resources[&resource].bytes.clone()).unwrap();
+        let mut whitespace = encoded.clone();
+        replace_semantic_bytes(&mut whitespace, format!(" {original}").into_bytes());
+        assert!(decode_pdf_adapter_input(&whitespace).unwrap_err().to_string().contains("not canonical"));
+        let mut unknown = encoded.clone();
+        replace_semantic_bytes(&mut unknown, original.replacen('{', "{\"unexpected\":true,", 1).into_bytes());
+        assert!(decode_pdf_adapter_input(&unknown).unwrap_err().to_string().contains("cannot decode semantic resource"));
+        let mut invalid = encoded.clone();
+        let bad_reference = original.replacen("\"operation_index\":0", "\"operation_index\":99", 1);
+        assert_ne!(bad_reference, original);
+        replace_semantic_bytes(&mut invalid, bad_reference.into_bytes());
+        assert!(decode_pdf_adapter_input(&invalid).unwrap_err().to_string().contains("does not match canonical scene"));
+        // Preview validates the same model before entering the raster backend.
+        assert!(render_profile_null_preview(&invalid).is_err());
+    }
+
+    #[test]
+    fn semantic_profile_rejects_layer_and_resource_version_mismatches() {
+        let encoded = semantic_encoded_scene();
+        let resource = profile_semantic_resource(&encoded).unwrap();
+        let original = String::from_utf8(encoded.resources[&resource].bytes.clone()).unwrap();
+        let mut wrong_resource = encoded.clone();
+        replace_semantic_bytes(&mut wrong_resource, original.replacen("\"version\":1", "\"version\":2", 1).into_bytes());
+        assert!(decode_pdf_adapter_input(&wrong_resource).unwrap_err().to_string().contains("profile/version differ"));
+        let mut wrong_layer = encoded.clone();
+        let mut public: PublicDocumentScene = serde_json::from_slice(&wrong_layer.bytes).unwrap();
+        let mut layer = serde_json::to_value(public.semantic_layer.as_ref().unwrap()).unwrap();
+        layer["version"] = Value::from(2);
+        public.semantic_layer = Some(serde_json::from_value(layer).unwrap());
+        replace_public_scene(&mut wrong_layer, &public);
+        assert!(decode_pdf_adapter_input(&wrong_layer).unwrap_err().to_string().contains("semantic layer version"));
+    }
+
+    #[test]
+    fn semantic_profile_pdf_and_preview_use_the_same_public_scene() {
+        let encoded = semantic_encoded_scene();
+        let pdf = render_profile_pdf(&encoded).unwrap();
+        assert!(pdf.starts_with(b"%PDF-2.0"));
+        let (capture, _) = semantic_capture();
+        let ordinary = encode_profile_null_scene(
+            &serde_json::from_slice::<Value>(REQUEST).unwrap(), &capture, |_| None,
+        ).unwrap();
+        assert_eq!(render_profile_null_preview(&encoded).unwrap(), render_profile_null_preview(&ordinary).unwrap());
     }
 
     #[test]

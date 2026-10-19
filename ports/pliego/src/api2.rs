@@ -14,12 +14,6 @@ mod artifacts;
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
 ))]
-#[path = "api2/preview.rs"]
-mod preview;
-#[cfg(all(
-    feature = "document-session",
-    not(any(target_os = "android", target_env = "ohos"))
-))]
 #[path = "api2/execution.rs"]
 mod execution;
 #[path = "api2/input_job.rs"]
@@ -28,8 +22,20 @@ mod input_job;
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
 ))]
+#[path = "api2/preview.rs"]
+mod preview;
+#[cfg(all(
+    feature = "document-session",
+    not(any(target_os = "android", target_env = "ohos"))
+))]
 #[path = "api2/render_job.rs"]
 mod render_job;
+#[cfg(all(
+    feature = "document-session",
+    not(any(target_os = "android", target_env = "ohos"))
+))]
+#[path = "api2/ua2_validator.rs"]
+pub(crate) mod ua2_validator;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -45,7 +51,13 @@ pub(crate) use artifacts::encode_profile_null_scene;
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
 ))]
+pub(crate) use execution::execute_render_with_validator;
+#[cfg(all(
+    feature = "document-session",
+    not(any(target_os = "android", target_env = "ohos"))
+))]
 pub(crate) use execution::{Api2CommandOutcome, execute_render};
+pub(crate) use input_job::ResolvedInputJob;
 #[cfg(all(
     feature = "document-session",
     not(any(target_os = "android", target_env = "ohos"))
@@ -54,7 +66,6 @@ pub(crate) use preview::{
     execute_preview, execute_preview_resolution, write_preview_contract_probe,
     write_preview_resolution_contract_probe,
 };
-pub(crate) use input_job::ResolvedInputJob;
 #[cfg(all(
     test,
     feature = "document-session",
@@ -72,6 +83,11 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) const API_VERSION: u32 = 2;
+pub(crate) const UA2_PROFILE_SCHEMA: &str = "pliego.profile.pdfua2-2024";
+
+pub(crate) fn is_ua2_profile(profile: &Value) -> bool {
+    profile == &serde_json::json!({"schema": UA2_PROFILE_SCHEMA, "version": 1})
+}
 pub(crate) const REQUEST_MAX_BYTES: usize = 1_048_576;
 pub(crate) const INPUT_MANIFEST_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const INPUT_CONTENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -169,12 +185,28 @@ pub(crate) fn write_contract_probe(
     writer: &mut impl Write,
     servo_base: &str,
 ) -> Result<(), InvocationError> {
+    write_contract_probe_with_profile(writer, servo_base, false)
+}
+
+pub(crate) fn write_contract_probe_with_profile(
+    writer: &mut impl Write,
+    servo_base: &str,
+    ua2_available: bool,
+) -> Result<(), InvocationError> {
     validate_build_identity()?;
+    let mut contracts = supported_contracts();
+    if ua2_available {
+        for contract in &mut contracts {
+            contract
+                .profiles
+                .push(schema_reference(UA2_PROFILE_SCHEMA, 1));
+        }
+    }
     let probe = RuntimeContractProbe {
         schema: "pliego.runtime-contract",
         version: 1,
         engine: current_engine_identity(servo_base)?,
-        contracts: supported_contracts(),
+        contracts,
         invocation: InvocationContract {
             request_transport: "stdin-single-json",
             request_max_bytes: REQUEST_MAX_BYTES,
@@ -208,24 +240,26 @@ struct RuntimeContractProbe {
     invocation: InvocationContract,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EngineIdentity {
-    name: &'static str,
-    version: &'static str,
+    name: String,
+    version: String,
     api: u32,
-    source_commit: &'static str,
+    source_commit: String,
     runtime: RuntimeIdentity,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RuntimeIdentity {
-    mode: &'static str,
-    target: &'static str,
+    mode: String,
+    target: String,
     binary_sha256: String,
     servo_base: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 struct ContractTuple {
     api: u32,
     input_manifest: SchemaReference,
@@ -233,7 +267,7 @@ struct ContractTuple {
     result: SchemaReference,
     document_scene: SchemaReference,
     bundle_manifest: SchemaReference,
-    profiles: [(); 0],
+    profiles: Vec<SchemaReference>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -246,7 +280,7 @@ const fn schema_reference(schema: &'static str, version: u32) -> SchemaReference
     SchemaReference { schema, version }
 }
 
-const fn supported_contract() -> ContractTuple {
+fn supported_contract() -> ContractTuple {
     ContractTuple {
         api: API_VERSION,
         input_manifest: schema_reference("pliego.input-manifest", 1),
@@ -254,7 +288,7 @@ const fn supported_contract() -> ContractTuple {
         result: schema_reference("pliego.render-result", 1),
         document_scene: schema_reference("pliego.document-scene", 2),
         bundle_manifest: schema_reference("pliego.bundle-manifest", 1),
-        profiles: [],
+        profiles: Vec::new(),
     }
 }
 
@@ -278,13 +312,13 @@ fn supported_contracts() -> Vec<ContractTuple> {
 pub(crate) fn current_engine_identity(servo_base: &str) -> Result<EngineIdentity, InvocationError> {
     validate_build_identity()?;
     Ok(EngineIdentity {
-        name: "pliego",
-        version: env!("CARGO_PKG_VERSION"),
+        name: "pliego".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
         api: API_VERSION,
-        source_commit: SOURCE_COMMIT,
+        source_commit: SOURCE_COMMIT.into(),
         runtime: RuntimeIdentity {
-            mode: "one-shot",
-            target: BUILD_TARGET,
+            mode: "one-shot".into(),
+            target: BUILD_TARGET.into(),
             binary_sha256: current_binary_sha256()?,
             servo_base: servo_base.to_owned(),
         },
@@ -502,8 +536,8 @@ fn validate_build_identity() -> Result<(), InvocationError> {
 }
 
 fn is_lower_hex(value: &str, length: usize) -> bool {
-    value.len() == length &&
-        value
+    value.len() == length
+        && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
@@ -524,10 +558,11 @@ fn is_target_triple(value: &str) -> bool {
 }
 
 fn is_target_component(value: &str) -> bool {
-    !value.is_empty() &&
-        value.split('_').all(|atom| {
-            !atom.is_empty() &&
-                atom.bytes()
+    !value.is_empty()
+        && value.split('_').all(|atom| {
+            !atom.is_empty()
+                && atom
+                    .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         })
 }
@@ -896,12 +931,12 @@ fn validate_profile(value: &Value, path: &str) -> Result<(), String> {
     let suffix = schema
         .strip_prefix("pliego.profile.")
         .ok_or_else(|| format!("{path}.schema: unsupported profile schema"))?;
-    if suffix.is_empty() ||
-        suffix.len() > 128 ||
-        !suffix.bytes().all(|byte| {
+    if suffix.is_empty()
+        || suffix.len() > 128
+        || !suffix.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
-        }) ||
-        !suffix.as_bytes()[0].is_ascii_lowercase() && !suffix.as_bytes()[0].is_ascii_digit()
+        })
+        || !suffix.as_bytes()[0].is_ascii_lowercase() && !suffix.as_bytes()[0].is_ascii_digit()
     {
         return Err(format!("{path}.schema: unsupported profile schema"));
     }
@@ -1051,8 +1086,8 @@ fn canonical_media_type(value: &str, path: &str) -> Result<(), String> {
     let Some((type_name, subtype)) = essence.split_once('/') else {
         return Err(format!("{path}: media type is not canonical"));
     };
-    if !canonical_media_token(type_name, TOKEN_PUNCTUATION) ||
-        !canonical_media_token(subtype, TOKEN_PUNCTUATION)
+    if !canonical_media_token(type_name, TOKEN_PUNCTUATION)
+        || !canonical_media_token(subtype, TOKEN_PUNCTUATION)
     {
         return Err(format!("{path}: media type is not canonical"));
     }
@@ -1063,28 +1098,28 @@ fn canonical_media_token(value: &str, punctuation: &[u8]) -> bool {
     value
         .as_bytes()
         .first()
-        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()) &&
-        value.bytes().all(|byte| {
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || punctuation.contains(&byte)
         })
 }
 
 fn portable_path(value: &str, path: &str) -> Result<(), String> {
-    if value.is_empty() ||
-        value.len() > 240 ||
-        !value.is_ascii() ||
-        !value.as_bytes()[0].is_ascii_alphanumeric() ||
-        value.starts_with('/') ||
-        value.contains('\\')
+    if value.is_empty()
+        || value.len() > 240
+        || !value.is_ascii()
+        || !value.as_bytes()[0].is_ascii_alphanumeric()
+        || value.starts_with('/')
+        || value.contains('\\')
     {
         return Err(format!("{path}: path is not portable"));
     }
     for segment in value.split('/') {
-        if segment.is_empty() ||
-            matches!(segment, "." | "..") ||
-            segment.len() > 100 ||
-            segment.ends_with(['.', ' ']) ||
-            !segment
+        if segment.is_empty()
+            || matches!(segment, "." | "..")
+            || segment.len() > 100
+            || segment.ends_with(['.', ' '])
+            || !segment
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         {
@@ -1095,11 +1130,11 @@ fn portable_path(value: &str, path: &str) -> Result<(), String> {
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if matches!(stem.as_str(), "aux" | "con" | "nul" | "prn") ||
-            stem.len() == 4 &&
-                (stem.starts_with("com") || stem.starts_with("lpt")) &&
-                stem.as_bytes()[3].is_ascii_digit() &&
-                stem.as_bytes()[3] != b'0'
+        if matches!(stem.as_str(), "aux" | "con" | "nul" | "prn")
+            || stem.len() == 4
+                && (stem.starts_with("com") || stem.starts_with("lpt"))
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0'
         {
             return Err(format!("{path}: path is not portable"));
         }

@@ -884,15 +884,63 @@ struct LayoutDebugAuthorSemantics {
     title: String,
     language: String,
     nodes: Vec<LayoutDebugSemanticNode>,
+    decorative_images: Vec<u64>,
     unsupported: Vec<&'static str>,
 }
-
 #[derive(Serialize)]
 struct LayoutDebugSemanticNode {
     id: u32,
+    parent: Option<u32>,
     role: &'static str,
     level: u8,
-    fragment_tags: Vec<u64>,
+    alt: Option<String>,
+    numbering: Option<String>,
+    scope: Option<String>,
+    author_id: Option<String>,
+    headers: Vec<String>,
+    row_span: u32,
+    col_span: u32,
+    group: u32,
+    items: Vec<LayoutDebugSemanticItem>,
+}
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum LayoutDebugSemanticItem {
+    Child {
+        id: u32,
+    },
+    Source {
+        tag_id: u64,
+        source_kind: &'static str,
+    },
+}
+fn push_author_node(
+    nodes: &mut Vec<LayoutDebugSemanticNode>,
+    parent: Option<u32>,
+    role: &'static str,
+) -> u32 {
+    let id = nodes.len() as u32;
+    nodes.push(LayoutDebugSemanticNode {
+        id,
+        parent,
+        role,
+        level: 0,
+        alt: None,
+        numbering: None,
+        scope: None,
+        author_id: None,
+        headers: vec![],
+        row_span: 1,
+        col_span: 1,
+        group: 0,
+        items: vec![],
+    });
+    if let Some(parent) = parent {
+        nodes[parent as usize]
+            .items
+            .push(LayoutDebugSemanticItem::Child { id });
+    }
+    id
 }
 
 fn has_unsupported_author_semantics(element: &Element, inspected: &mut usize) -> bool {
@@ -948,14 +996,15 @@ fn retained_author_semantics(
     fragment_tags: &FxHashSet<u64>,
 ) -> LayoutDebugAuthorSemantics {
     let mut result = LayoutDebugAuthorSemantics {
-        version: 1,
+        version: 2,
         title: document.Title().to_string(),
         language: document
             .GetDocumentElement()
             .and_then(|element| element.get_attribute_string_value(&LocalName::from("lang")))
             .unwrap_or_default(),
-        nodes: Vec::new(),
-        unsupported: Vec::new(),
+        nodes: vec![],
+        decorative_images: vec![],
+        unsupported: vec![],
     };
     if result.title.len() > 8192 || result.language.len() > 63 {
         result.title.clear();
@@ -964,136 +1013,363 @@ fn retained_author_semantics(
         return result;
     }
     let mut inspected = 0usize;
+    let mut metadata_bytes = result.title.len() + result.language.len();
+    let mut owners = FxHashMap::<usize, u32>::default();
+    let mut row_groups = FxHashMap::<usize, u32>::default();
+    let mut next_group = FxHashMap::<u32, u32>::default();
+    let mut all_ids = FxHashSet::default();
+    let mut suppressed = FxHashSet::default();
     for node in document
         .upcast::<Node>()
         .traverse_preorder(ShadowIncluding::Yes)
     {
         inspected += 1;
-        if inspected > 262_144 || result.nodes.len() >= 16_384 {
+        if inspected > 262144 || result.nodes.len() + 3 > 16384 {
             result.unsupported.push("semantic DOM budget");
             break;
         }
         if node.containing_shadow_root().is_some() {
             result
                 .unsupported
-                .push("shadow/composed semantic order is not implemented");
+                .push("shadow semantic order is not implemented");
             break;
         }
+        let mut suppressed_here = false;
+        let mut parent = None;
+        let mut table = None;
+        let mut group = None;
+        for (depth, ancestor) in node.ancestors().take(65).enumerate() {
+            inspected += 1;
+            if depth >= 64 || inspected > 262144 {
+                result.unsupported.push("semantic DOM budget");
+                return result;
+            }
+            let key = ancestor.to_opaque().id();
+            if suppressed.contains(&key) {
+                suppressed_here = true;
+                break;
+            }
+            if parent.is_none() {
+                parent = owners.get(&key).copied();
+            }
+            if group.is_none() {
+                group = row_groups.get(&key).copied();
+            }
+            if let Some(id) = owners.get(&key).copied() {
+                if result.nodes[id as usize].role == "table" {
+                    table = Some(id);
+                    break;
+                }
+            }
+        }
+        if suppressed_here {
+            continue;
+        }
+        let tag = combine_id_with_fragment_type(node.to_opaque().id(), FragmentType::FragmentBody);
         let Some(element) = node.downcast::<Element>() else {
+            if fragment_tags.contains(&tag) {
+                if let Some(parent) = parent {
+                    result.nodes[parent as usize]
+                        .items
+                        .push(LayoutDebugSemanticItem::Source {
+                            tag_id: tag,
+                            source_kind: "text",
+                        });
+                }
+            }
             continue;
         };
         if *element.namespace() != ns!(html) {
             result
                 .unsupported
-                .push("non-HTML author semantics is not implemented");
+                .push("non-HTML semantic source is not implemented");
             break;
         }
         let name = element.local_name().to_string();
-        // Closed initial author vocabulary: unknown structure must not be
-        // flattened into P/Hn merely because its painted text has an owner.
-        if !matches!(
-            name.as_str(),
-            "html"
-                | "head"
-                | "meta"
-                | "title"
-                | "style"
-                | "link"
-                | "script"
-                | "body"
-                | "div"
-                | "span"
-                | "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "p"
-        ) {
-            result
-                .unsupported
-                .push("author structure outside headings and paragraphs is not implemented");
-            break;
-        }
-        let role = match name.as_str() {
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
-            "p" => "paragraph",
-            _ => continue,
-        };
-        // Inherited overrides can change meaning even when the heading or
-        // paragraph itself has no attributes. Never silently discard them.
-        let mut inherited_override = false;
-        for (depth, ancestor) in element.upcast::<Node>().ancestors().take(129).enumerate() {
+        // Accessibility overrides are never silently flattened. Only attributes
+        // implemented by this retained adapter are admitted.
+        for attribute in element.attrs().borrow().iter() {
             inspected += 1;
-            if depth >= 128 || inspected > 262_144 {
+            let attr = attribute.name();
+            if inspected > 262144 || attr.len() > 8192 {
                 result.unsupported.push("semantic DOM budget");
                 return result;
             }
-            if let Some(ancestor) = ancestor.downcast::<Element>() {
-                if has_unsupported_author_semantics(ancestor, &mut inspected)
-                    || ancestor
-                        .get_attribute_string_value(&LocalName::from("lang"))
-                        .is_some_and(|language| language != result.language)
-                {
-                    inherited_override = true;
-                    break;
-                }
+            let neutral = matches!(attr.as_ref(), "class" | "id" | "style" | "lang")
+                || attr.starts_with("data-");
+            let metadata = matches!(
+                name.as_str(),
+                "html" | "head" | "meta" | "title" | "style" | "link" | "script"
+            ) && matches!(
+                attr.as_ref(),
+                "charset" | "name" | "content" | "rel" | "href" | "type" | "src"
+            );
+            let implemented = match name.as_str() {
+                "img" => matches!(attr.as_ref(), "src" | "alt" | "width" | "height"),
+                "ol" => matches!(attr.as_ref(), "start" | "reversed" | "type"),
+                "li" => attr.as_ref() == "value",
+                "th" | "td" => matches!(attr.as_ref(), "headers" | "rowspan" | "colspan" | "scope"),
+                _ => false,
+            };
+            if !neutral && !metadata && !implemented {
+                result
+                    .unsupported
+                    .push("author attribute semantics is not implemented");
+                return result;
             }
         }
-        if inherited_override {
-            result
-                .unsupported
-                .push("inherited semantic override is not implemented");
-            break;
-        }
-        let mut tags = Vec::new();
-        let mut seen = FxHashSet::default();
-        for descendant in element
-            .upcast::<Node>()
-            .traverse_preorder(ShadowIncluding::Yes)
-        {
-            inspected += 1;
-            if inspected > 262_144 {
-                result.unsupported.push("semantic DOM budget");
+        if let Some(language) = element.get_attribute_string_value(&LocalName::from("lang")) {
+            if name != "html" || language != result.language {
+                result
+                    .unsupported
+                    .push("per-node language is not implemented");
                 break;
             }
-            if let Some(child) = descendant.downcast::<Element>() {
-                if has_unsupported_author_semantics(child, &mut inspected)
-                    || child
-                        .get_attribute_string_value(&LocalName::from("lang"))
-                        .is_some()
-                {
-                    result
-                        .unsupported
-                        .push("semantic override is not implemented in the initial text slice");
+        }
+        let author_id = element.get_attribute_string_value(&LocalName::from("id"));
+        if let Some(id) = &author_id {
+            if id.is_empty() || id.len() > 8192 || !all_ids.insert(id.clone()) {
+                result.unsupported.push("ambiguous author ID");
+                break;
+            }
+            metadata_bytes += id.len();
+            if metadata_bytes > 2 * 1024 * 1024 {
+                result.unsupported.push("semantic metadata budget");
+                return result;
+            }
+        }
+        let role = match name.as_str() {
+            "html" | "head" | "meta" | "title" | "style" | "link" | "script" | "body" | "div"
+            | "span" => continue,
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
+            "p" => "paragraph",
+            "img" => "figure",
+            "ul" | "ol" => "list",
+            "li" => "list-item",
+            "table" => "table",
+            "tr" => "table-row",
+            "th" => "table-header",
+            "td" => "table-data",
+            "thead" | "tbody" | "tfoot" => {
+                let Some(table) = table else {
+                    result.unsupported.push("row group without table");
+                    break;
+                };
+                let next = next_group.entry(table).or_default();
+                row_groups.insert(node.to_opaque().id(), *next);
+                *next += 1;
+                continue;
+            },
+            _ => {
+                result
+                    .unsupported
+                    .push("author structure is not implemented");
+                break;
+            },
+        };
+        let mut has_paint = fragment_tags.contains(&tag);
+        if !has_paint {
+            for descendant in node.traverse_preorder(ShadowIncluding::Yes) {
+                inspected += 1;
+                if inspected > 262144 {
+                    result.unsupported.push("semantic DOM budget");
+                    return result;
+                }
+                let descendant_tag = combine_id_with_fragment_type(
+                    descendant.to_opaque().id(),
+                    FragmentType::FragmentBody,
+                );
+                if fragment_tags.contains(&descendant_tag) {
+                    has_paint = true;
                     break;
                 }
             }
-            let tag = combine_id_with_fragment_type(
-                descendant.to_opaque().id(),
-                FragmentType::FragmentBody,
-            );
-            if fragment_tags.contains(&tag) && seen.insert(tag) {
-                tags.push(tag);
+        }
+        if !has_paint {
+            suppressed.insert(node.to_opaque().id());
+            continue;
+        }
+        if role == "figure" {
+            match element.get_attribute_string_value(&LocalName::from("alt")) {
+                None => {
+                    result.unsupported.push("image alternative is absent");
+                    break;
+                },
+                Some(alt) if alt.is_empty() => {
+                    result.decorative_images.push(tag);
+                    continue;
+                },
+                Some(alt) if alt.trim().is_empty() || alt.len() > 8192 => {
+                    result.unsupported.push("image alternative is invalid");
+                    break;
+                },
+                Some(alt) => {
+                    metadata_bytes += alt.len();
+                    if metadata_bytes > 2 * 1024 * 1024 {
+                        result.unsupported.push("semantic metadata budget");
+                        return result;
+                    }
+
+                    let id = push_author_node(&mut result.nodes, parent, role);
+                    result.nodes[id as usize].alt = Some(alt);
+                    result.nodes[id as usize]
+                        .items
+                        .push(LayoutDebugSemanticItem::Source {
+                            tag_id: tag,
+                            source_kind: "image",
+                        });
+                    owners.insert(node.to_opaque().id(), id);
+                    continue;
+                },
             }
         }
-        result.nodes.push(LayoutDebugSemanticNode {
-            id: result.nodes.len() as u32,
-            role,
-            level: if role == "heading" {
-                name.as_bytes()[1] - b'0'
-            } else {
-                0
-            },
-            fragment_tags: tags,
-        });
-        if !result.unsupported.is_empty() {
+        if role == "list-item" {
+            let direct = node.ancestors().next();
+            inspected += 1;
+            if inspected > 262144
+                || direct
+                    .as_ref()
+                    .and_then(|node| node.downcast::<Element>())
+                    .is_none_or(|element| !matches!(element.local_name().as_ref(), "ul" | "ol"))
+            {
+                result
+                    .unsupported
+                    .push("list item must be a direct HTML list child");
+                break;
+            }
+        }
+        let id = push_author_node(&mut result.nodes, parent, role);
+        let entry = &mut result.nodes[id as usize];
+        entry.author_id = author_id;
+        if role == "heading" {
+            entry.level = name.as_bytes()[1] - b'0';
+        }
+        if role == "list" {
+            entry.numbering = Some(if name == "ul" { "unordered" } else { "decimal" }.into());
+        }
+        if role == "table-row" {
+            let Some(group) = group else {
+                result
+                    .unsupported
+                    .push("row has no authoritative row group");
+                break;
+            };
+            entry.group = group;
+        }
+        if role == "table-header" || role == "table-data" {
+            let header_names = element
+                .get_attribute_string_value(&LocalName::from("headers"))
+                .unwrap_or_default();
+            if header_names.len() > 8192 {
+                result.unsupported.push("table header reference budget");
+                return result;
+            }
+            entry.headers = header_names
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect();
+            metadata_bytes += entry.headers.iter().map(String::len).sum::<usize>();
+            for (attribute, target) in [
+                ("rowspan", &mut entry.row_span),
+                ("colspan", &mut entry.col_span),
+            ] {
+                if let Some(value) = element.get_attribute_string_value(&LocalName::from(attribute))
+                {
+                    match value.parse::<u32>() {
+                        Ok(value) if value <= 16384 && (value > 0 || attribute == "rowspan") => {
+                            *target = value
+                        },
+                        _ => {
+                            result
+                                .unsupported
+                                .push("table span is invalid or unsupported");
+                            return result;
+                        },
+                    }
+                }
+            }
+            if role == "table-header" {
+                match element
+                    .get_attribute_string_value(&LocalName::from("scope"))
+                    .as_deref()
+                {
+                    Some("row") => entry.scope = Some("row".into()),
+                    Some("col") => entry.scope = Some("column".into()),
+                    _ => {
+                        result
+                            .unsupported
+                            .push("table header scope is absent or unsupported");
+                        break;
+                    },
+                }
+            }
+        }
+        if metadata_bytes > 2 * 1024 * 1024 {
+            result.unsupported.push("semantic metadata budget");
             break;
+        }
+        if role == "list-item" {
+            let label = push_author_node(&mut result.nodes, Some(id), "list-label");
+            result.nodes[label as usize]
+                .items
+                .push(LayoutDebugSemanticItem::Source {
+                    tag_id: tag,
+                    source_kind: "marker",
+                });
+            let body = push_author_node(&mut result.nodes, Some(id), "list-body");
+            owners.insert(node.to_opaque().id(), body);
+        } else {
+            owners.insert(node.to_opaque().id(), id);
+        }
+    }
+    if result.unsupported.is_empty() {
+        let tables = result
+            .nodes
+            .iter()
+            .filter(|node| node.role == "table")
+            .map(|node| node.id)
+            .collect::<Vec<_>>();
+        for table in tables {
+            let rows = result.nodes[table as usize]
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    LayoutDebugSemanticItem::Child { id } => Some(*id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut ends = vec![rows.len(); rows.len()];
+            let mut group_end = rows.len();
+            for index in (0..rows.len()).rev() {
+                if index + 1 < rows.len()
+                    && result.nodes[rows[index] as usize].group
+                        != result.nodes[rows[index + 1] as usize].group
+                {
+                    group_end = index + 1;
+                }
+                ends[index] = group_end;
+            }
+            for (index, &row) in rows.iter().enumerate() {
+                let end = ends[index];
+                let cells = result.nodes[row as usize]
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        LayoutDebugSemanticItem::Child { id } => Some(*id),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                for cell in cells {
+                    if result.nodes[cell as usize].row_span == 0 {
+                        result.nodes[cell as usize].row_span = (end - index) as u32;
+                    }
+                }
+            }
         }
     }
     result
 }
+
 /// A simple guard structure that restore the user interacting state when dropped
 #[derive(Default)]
 pub(crate) struct ScriptUserInteractingGuard {

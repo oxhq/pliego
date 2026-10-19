@@ -30,6 +30,8 @@ const MANIFEST_MAX: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const SCENE_MEDIA: &str = "application/vnd.pliego.document-scene+json";
 const BUNDLE_MEDIA: &str = "application/vnd.pliego.bundle-manifest+json";
+const SEMANTICS_MEDIA: &str = "application/vnd.pliego.document-semantics+json";
+const EVIDENCE_MEDIA: &str = "application/vnd.pliego.conformance-evidence+json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,7 +206,7 @@ fn execute_resolution_bound(
     let input = root
         .open_child(OsStr::new("input"))
         .map_err(|e| e.to_string())?;
-    let (scene, source) = load_bundle(&input, &request.bundle_sha256)?;
+    let (scene, source) = load_bundle_with_engine(&input, &request.bundle_sha256, Some(&engine))?;
     let rendered = render_profile_null_preview_resolution(&scene, request.page, request.scale)
         .map_err(|e| e.to_string())?;
     let output = Descriptor {
@@ -240,7 +242,7 @@ fn execute_bound(
     let input = root
         .open_child(OsStr::new("input"))
         .map_err(|e| e.to_string())?;
-    let (scene, source) = load_bundle(&input, &request.bundle_sha256)?;
+    let (scene, source) = load_bundle_with_engine(&input, &request.bundle_sha256, Some(&engine))?;
     let pages = render_profile_null_preview(&scene).map_err(|e| e.to_string())?;
     let descriptors: Vec<_> = pages
         .iter()
@@ -273,6 +275,14 @@ pub(super) fn load_bundle_for_diagnostic(
 fn load_bundle(
     input: &BoundDirectory,
     expected_hash: &str,
+) -> Result<(EncodedProfileNullScene, serde_json::Value), String> {
+    load_bundle_with_engine(input, expected_hash, None)
+}
+
+fn load_bundle_with_engine(
+    input: &BoundDirectory,
+    expected_hash: &str,
+    engine: Option<&super::EngineIdentity>,
 ) -> Result<(EncodedProfileNullScene, serde_json::Value), String> {
     // Path metadata is only a size hint; the bound reader checks the opened handle,
     // single-link identity, alias status, exact length and directory authority.
@@ -375,6 +385,8 @@ fn load_bundle(
                 "application/octet-stream" => "application/octet-stream",
                 "image/png" => "image/png",
                 "image/jpeg" => "image/jpeg",
+                SEMANTICS_MEDIA => SEMANTICS_MEDIA,
+                EVIDENCE_MEDIA => EVIDENCE_MEDIA,
                 _ => return Err("unsupported resource media type".into()),
             };
             resources.insert(
@@ -397,6 +409,12 @@ fn load_bundle(
         return Err("input closure changed".into());
     }
     let scene_entry = expected["scene.json"];
+    validate_and_remove_ua2_evidence(
+        &loaded["scene.json"],
+        &loaded["document.pdf"],
+        &mut resources,
+        engine,
+    )?;
     let source = serde_json::json!({"bundle":Descriptor {path:"bundle.json".into(),media_type:BUNDLE_MEDIA.into(),sha256:expected_hash.into(),bytes:size},
         "scene":scene_entry,"pdf":expected["document.pdf"]});
     Ok((
@@ -408,6 +426,73 @@ fn load_bundle(
         },
         source,
     ))
+}
+
+/// A bundle is pinned by the accepted RenderResult. The evidence is part of that
+/// frozen closure, but is not a paint resource and must never reach the renderer.
+fn validate_and_remove_ua2_evidence(
+    scene_bytes: &[u8],
+    pdf_bytes: &[u8],
+    resources: &mut BTreeMap<String, EncodedResource>,
+    engine: Option<&super::EngineIdentity>,
+) -> Result<(), String> {
+    let scene: serde_json::Value =
+        serde_json::from_slice(scene_bytes).map_err(|e| e.to_string())?;
+    let layer = &scene["semantic_layer"];
+    let evidence_addresses: Vec<_> = resources
+        .iter()
+        .filter(|(_, resource)| resource.media_type == EVIDENCE_MEDIA)
+        .map(|(address, _)| address.clone())
+        .collect();
+    if layer.is_null() {
+        if !evidence_addresses.is_empty() {
+            return Err("profile-null delivery cannot contain conformance evidence".into());
+        }
+        return Ok(());
+    }
+    if !super::is_ua2_profile(&layer["profile"]) || evidence_addresses.len() != 1 {
+        return Err(
+            "UA-2 frozen delivery requires one matching conformance evidence resource".into(),
+        );
+    }
+    let address = &evidence_addresses[0];
+    let bytes = &resources[address].bytes;
+    let evidence: super::execution::ConformanceEvidence =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid frozen UA-2 evidence: {e}"))?;
+    let mut canonical_evidence = serde_json::to_vec(&evidence).map_err(|e| e.to_string())?;
+    canonical_evidence.push(b'\n');
+    if canonical_evidence != *bytes
+        || evidence.schema != "pliego.conformance-evidence.pdfua2-2024"
+        || evidence.version != 1
+        || !super::is_ua2_profile(&evidence.profile)
+        || evidence.pdf_sha256 != digest(pdf_bytes)
+        || evidence.scene_sha256 != digest(scene_bytes)
+        || Some(evidence.semantics_sha256.as_str()) != layer["resource"].as_str()
+        || evidence.validation.pdf_sha256 != hex_lower(&Sha256::digest(pdf_bytes))
+        || evidence.validation.pdf_bytes != pdf_bytes.len() as u64
+        || evidence.validation.schema != "pliego.ua2-validation"
+        || evidence.validation.version != 1
+        || evidence.validation.validator != "veraPDF"
+        || evidence.validation.validator_version != "1.30.3"
+        || evidence.validation.profile != "ua2"
+        || evidence.validation.jar_sha256 != "19f6edd5c92841a38d9b3b018a555b7ba173b13e4e0d29edecc232e5ba6c1d70"
+        || !valid_digest(&format!("sha256:{}", evidence.validation.java_sha256))
+        || evidence.validation.report.passed_rules == 0
+        || evidence.validation.report.passed_checks == 0
+    {
+        return Err(
+            "frozen UA-2 evidence does not bind this exact PDF, scene and semantics".into(),
+        );
+    }
+    if let Some(engine) = engine {
+        if serde_json::to_value(&evidence.engine).map_err(|e| e.to_string())?
+            != serde_json::to_value(engine).map_err(|e| e.to_string())?
+        {
+            return Err("frozen UA-2 delivery was produced by a different engine".into());
+        }
+    }
+    resources.remove(address);
+    Ok(())
 }
 
 fn validate_manifest(manifest: &Manifest, manifest_bytes: u64) -> Result<(), String> {
@@ -438,7 +523,11 @@ fn validate_manifest(manifest: &Manifest, manifest_bytes: u64) -> Result<(), Str
             {
                 if !matches!(
                     entry.media_type.as_str(),
-                    "application/octet-stream" | "image/png" | "image/jpeg"
+                    "application/octet-stream"
+                        | "image/png"
+                        | "image/jpeg"
+                        | SEMANTICS_MEDIA
+                        | EVIDENCE_MEDIA
                 ) {
                     return Err("unsupported resource media type".into());
                 }
@@ -496,6 +585,46 @@ fn publish(root: &BoundDirectory, pages: &[Vec<u8>], first_page: usize) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frozen_ua2_evidence_binds_exact_pdf_scene_and_semantics() {
+        let pdf = b"%PDF-2.0\nfixture";
+        let semantic_hash = digest(b"retained semantic resource");
+        let profile = serde_json::json!({"schema":super::super::UA2_PROFILE_SCHEMA,"version":1});
+        let scene = serde_json::to_vec(&serde_json::json!({"semantic_layer":{
+            "profile":profile,"resource":semantic_hash
+        }})).unwrap();
+        let engine = serde_json::json!({"name":"pliego","version":"0.4.0","api":2,
+            "source_commit":"a".repeat(40),"runtime":{"mode":"one-shot","target":"fixture",
+            "binary_sha256":"b".repeat(64),"servo_base":"c".repeat(40)}});
+        let value = serde_json::json!({"schema":"pliego.conformance-evidence.pdfua2-2024","version":1,
+            "profile":profile,"pdf_sha256":digest(pdf),"scene_sha256":digest(&scene),
+            "semantics_sha256":semantic_hash,"engine":engine,"validation":{
+                "schema":"pliego.ua2-validation","version":1,"validator":"veraPDF","validator_version":"1.30.3",
+                "profile":"ua2","java_sha256":"d".repeat(64),
+                "jar_sha256":"19f6edd5c92841a38d9b3b018a555b7ba173b13e4e0d29edecc232e5ba6c1d70",
+                "pdf_sha256":hex_lower(&Sha256::digest(pdf)),"pdf_bytes":pdf.len(),
+                "report":{"passed_rules":1,"passed_checks":1}}});
+        let resource = |value| {
+            let evidence: super::super::execution::ConformanceEvidence = serde_json::from_value(value).unwrap();
+            let mut bytes = serde_json::to_vec(&evidence).unwrap(); bytes.push(b'\n');
+            BTreeMap::from([(digest(&bytes), EncodedResource{media_type:EVIDENCE_MEDIA,bytes})])
+        };
+        let mut admitted = resource(value.clone());
+        validate_and_remove_ua2_evidence(&scene,pdf,&mut admitted,None).unwrap();
+        assert!(admitted.is_empty());
+        let mut tampered = resource(value.clone());
+        assert!(validate_and_remove_ua2_evidence(&scene,b"%PDF-2.0\nchanged",&mut tampered,None).is_err());
+        for field in ["scene_sha256", "semantics_sha256"] {
+            let mut changed = value.clone(); changed[field] = serde_json::json!(digest(b"other"));
+            assert!(validate_and_remove_ua2_evidence(&scene,pdf,&mut resource(changed),None).is_err());
+        }
+        let mut changed = value.clone(); changed["validation"]["report"]["passed_checks"] = 0.into();
+        assert!(validate_and_remove_ua2_evidence(&scene,pdf,&mut resource(changed),None).is_err());
+        let mut expected: super::super::EngineIdentity = serde_json::from_value(engine).unwrap();
+        expected.source_commit = "e".repeat(40);
+        assert!(validate_and_remove_ua2_evidence(&scene,pdf,&mut resource(value),Some(&expected)).is_err());
+    }
 
     #[test]
     fn resolution_request_requires_exact_canonical_integer_page_and_scale() {

@@ -95,7 +95,7 @@ final class DocumentEngine
             );
         }
         $selection = $contract->select(self::requiredProtocol());
-        if ($selection === null || $selection['contract']['profiles'] !== []) {
+        if ($selection === null) {
             throw new UnsupportedContractException(
                 'Pliego does not advertise the exact API 2 tuple required by oxhq/pliego-php 0.3',
             );
@@ -131,6 +131,9 @@ final class DocumentEngine
 
         $probeStartedAt = hrtime(true);
         $contract = $this->contract();
+        if ($contract->select(self::requiredProtocol(), $options->profile) === null) {
+            throw new UnsupportedContractException('Pliego does not advertise the exact requested API 2 profile');
+        }
         $phases['contract_probe'] = hrtime(true) - $probeStartedAt;
         $jobPath = $this->allocateOuterJob();
         JobRetention::mark($jobPath, 'running');
@@ -340,7 +343,7 @@ final class DocumentEngine
             'schema' => 'pliego.render-request',
             'version' => 1,
             'api' => 2,
-            'profile' => null,
+            'profile' => $options->profile,
             'input' => [
                 'entrypoint' => 'document.html',
                 'manifest' => $inputJob->manifestDescriptor,

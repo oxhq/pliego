@@ -1468,6 +1468,8 @@ fn capture_layout_with_canvas_limits(
             &fragments,
             &semantic_sequences,
             &scene,
+            &table_group_repeats,
+            &repeated_header_fragments,
         )
     });
 
@@ -1494,27 +1496,61 @@ struct RetainedAuthorSemantics {
     title: String,
     language: String,
     nodes: Vec<RetainedSemanticNode>,
+    #[serde(default)]
+    decorative_images: Vec<u64>,
     unsupported: Vec<String>,
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetainedSemanticNode {
     id: u32,
+    #[serde(default)]
+    parent: Option<u32>,
     role: String,
+    #[serde(default)]
     level: u8,
+    #[serde(default)]
+    alt: Option<String>,
+    #[serde(default)]
+    numbering: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    author_id: Option<String>,
+    #[serde(default)]
+    headers: Vec<String>,
+    #[serde(default = "semantic_unit_span")]
+    row_span: u32,
+    #[serde(default = "semantic_unit_span")]
+    col_span: u32,
+    #[serde(default)]
+    group: u32,
+    #[serde(default)]
+    items: Vec<RetainedSemanticItem>,
+    // Version1 private snapshots remain readable; new captures emit only v2.
+    #[serde(default)]
     fragment_tags: Vec<u64>,
 }
-
+fn semantic_unit_span() -> u32 {
+    1
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum RetainedSemanticItem {
+    Child { id: u32 },
+    Source { tag_id: u64, source_kind: String },
+}
 fn bind_author_semantics(
     author: RetainedAuthorSemantics,
     events: &[CapturePaintEvent],
     fragments: &HashMap<usize, CaptureFragment>,
     sequences: &[Vec<usize>],
     scene: &DocumentScene,
+    repeats: &[CaptureTableGroupRepeat],
+    header_fragments: &HashMap<u64, RepeatedTableHeaderFragments>,
 ) -> Result<DocumentSemantics, SemanticError> {
-    use crate::semantics::{MAX_SEMANTIC_NODES, MAX_SEMANTIC_REFERENCES};
-    if author.version != 1 || !author.unsupported.is_empty() {
+    use crate::semantics::*;
+    if !matches!(author.version, 1 | 2) || !author.unsupported.is_empty() {
         return Err(SemanticError("unsupported retained author semantics"));
     }
     if author.nodes.len() > MAX_SEMANTIC_NODES || sequences.len() != scene.pages.len() {
@@ -1522,17 +1558,62 @@ fn bind_author_semantics(
             "semantic capture budget or page ledger mismatch",
         ));
     }
-    let tag_count = author
+    let count = author
         .nodes
         .iter()
-        .try_fold(0usize, |count, node| {
-            count.checked_add(node.fragment_tags.len())
+        .try_fold(author.decorative_images.len(), |n, node| {
+            n.checked_add(node.items.len() + node.fragment_tags.len() + node.headers.len())
         })
-        .ok_or(SemanticError("semantic tag budget"))?;
-    if tag_count > MAX_SEMANTIC_REFERENCES {
-        return Err(SemanticError("semantic tag budget"));
+        .ok_or(SemanticError("semantic source budget"))?;
+    if count > MAX_SEMANTIC_REFERENCES {
+        return Err(SemanticError("semantic source budget"));
     }
-    let mut references = HashMap::<u64, Vec<(RetainedLogicalTextOrder, SemanticContentRef)>>::new();
+    let mut ids = HashMap::new();
+    for node in &author.nodes {
+        if let Some(id) = &node.author_id {
+            if id.len() > 8192 || id.is_empty() || ids.insert(id.as_str(), node.id).is_some() {
+                return Err(SemanticError("ambiguous semantic author ID"));
+            }
+        }
+    }
+    let resolve_headers = |headers: &[String]| {
+        headers
+            .iter()
+            .map(|id| {
+                ids.get(id.as_str())
+                    .copied()
+                    .ok_or(SemanticError("unknown table header ID"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let mut repeat_fragments = HashMap::<usize, HashSet<usize>>::new();
+    let mut repeat_work = 0usize;
+    for repeat in repeats {
+        let header = header_fragments
+            .get(&repeat.header_tag_id)
+            .ok_or(SemanticError("repeat header has no retained subtree"))?;
+        repeat_work = repeat_work
+            .checked_add(header.paint_fragment_ids.len())
+            .ok_or(SemanticError("repeat provenance work budget"))?;
+        if repeat_work > MAX_SEMANTIC_REFERENCES {
+            return Err(SemanticError("repeat provenance work budget"));
+        }
+        repeat_fragments
+            .entry(repeat.page_index)
+            .or_default()
+            .extend(header.paint_fragment_ids.iter().copied());
+    }
+    let mut references = HashMap::<
+        (u64, String),
+        Vec<(
+            Option<RetainedLogicalTextOrder>,
+            SemanticContentRef,
+            Option<String>,
+        )>,
+    >::new();
+    let mut source_operations = HashMap::<usize, SemanticContentRef>::new();
+    let mut repeated = Vec::new();
+    let mut artifacts = Vec::new();
     let mut operation_count = 0usize;
     for (page_index, (page, ledger)) in scene.pages.iter().zip(sequences).enumerate() {
         if page.operations.len() != ledger.len() {
@@ -1547,77 +1628,283 @@ fn bind_author_semantics(
         for (operation_index, (&sequence, operation)) in
             ledger.iter().zip(&page.operations).enumerate()
         {
-            if matches!(operation, Operation::Text { .. }) {
-                let event = events
-                    .get(sequence)
-                    .filter(|event| event.sequence == sequence)
-                    .ok_or(SemanticError("semantic source sequence mismatch"))?;
-                let tag = event
-                    .tag_id
-                    .ok_or(SemanticError("semantic text has no retained DOM tag"))?;
-                let order = event
-                    .fragment_id
-                    .and_then(|id| fragments.get(&id))
-                    .and_then(|fragment| fragment.text_run.as_ref())
-                    .and_then(|run| run.logical_source_order)
-                    .ok_or(SemanticError(
-                        "semantic text has no logical source authority",
-                    ))?;
-                if order.source_start >= order.source_end {
-                    return Err(SemanticError("invalid semantic text source range"));
+            let reference = SemanticContentRef {
+                page_index,
+                operation_index,
+            };
+            let event = events
+                .get(sequence)
+                .filter(|event| event.sequence == sequence)
+                .ok_or(SemanticError("semantic source sequence mismatch"))?;
+            let meta = match operation {
+                Operation::Text { meta, .. }
+                | Operation::Image { meta, .. }
+                | Operation::Path { meta, .. }
+                | Operation::Link { meta, .. } => meta,
+            };
+            let is_repeat = meta.semantics.as_ref().is_some_and(|s| {
+                s.role == "artifact" && s.label.as_deref() == Some("repeated-table-header")
+            });
+            if is_repeat {
+                let retained = event.fragment_id.is_some_and(|id| {
+                    repeat_fragments
+                        .get(&page_index)
+                        .is_some_and(|ids| ids.contains(&id))
+                });
+                if !retained {
+                    return Err(SemanticError(
+                        "repeated header has no retained layout authority",
+                    ));
                 }
-                references.entry(tag).or_default().push((
-                    order,
-                    SemanticContentRef {
-                        page_index,
-                        operation_index,
-                    },
-                ));
+                if matches!(operation, Operation::Text { .. }) {
+                    let original = *source_operations.get(&sequence).ok_or(SemanticError(
+                        "repeated header has no original source operation",
+                    ))?;
+                    repeated.push((reference, original));
+                    continue;
+                }
             }
+            if matches!(operation, Operation::Path { .. }) {
+                if event.paint_rects.is_empty() && event.table_borders.is_empty() {
+                    return Err(SemanticError("path has no explicit decoration authority"));
+                }
+                artifacts.push(SemanticArtifact {
+                    reference,
+                    kind: SemanticArtifactKind::Decoration,
+                });
+                continue;
+            }
+            // Unsupported links deliberately remain unowned; complete model
+            // coverage below rejects them with the existing capture diagnostic.
+            if matches!(operation, Operation::Link { .. }) {
+                continue;
+            }
+            let tag = event
+                .tag_id
+                .ok_or(SemanticError("semantic content has no retained DOM tag"))?;
+            let (kind, order, marker) = match operation {
+                Operation::Text { .. } => {
+                    let run = event
+                        .fragment_id
+                        .and_then(|id| fragments.get(&id))
+                        .and_then(|fragment| fragment.text_run.as_ref())
+                        .ok_or(SemanticError("semantic text has no retained fragment"))?;
+                    if source_operations.insert(sequence, reference).is_some() {
+                        return Err(SemanticError("ambiguous semantic source operation"));
+                    }
+                    if let Some(style) = &run.list_marker_style {
+                        ("marker", run.logical_source_order, Some(style.clone()))
+                    } else {
+                        let order = run.logical_source_order.ok_or(SemanticError(
+                            "semantic text has no logical source authority",
+                        ))?;
+                        if order.source_start >= order.source_end {
+                            return Err(SemanticError("invalid semantic text source range"));
+                        }
+                        ("text", Some(order), None)
+                    }
+                },
+                Operation::Image { .. } => ("image", None, None),
+                _ => return Err(SemanticError("semantic operation is not implemented")),
+            };
+            references
+                .entry((tag, kind.to_owned()))
+                .or_default()
+                .push((order, reference, marker));
         }
     }
-    let mut claimed_tags = HashSet::new();
     let mut nodes = Vec::with_capacity(author.nodes.len());
-    for source in author.nodes {
-        let role = match (source.role.as_str(), source.level) {
-            ("heading", level @ 1..=6) => SemanticRole::Heading { level },
-            ("paragraph", 0) => SemanticRole::Paragraph,
-            _ => return Err(SemanticError("unsupported semantic role")),
+    let mut marker_styles = HashMap::new();
+    for source in &author.nodes {
+        if source.id as usize != nodes.len()
+            || source.parent.is_some_and(|parent| parent >= source.id)
+        {
+            return Err(SemanticError(
+                "invalid retained semantic identity or parent",
+            ));
+        }
+        if source.items.iter().any(|item|matches!(item,RetainedSemanticItem::Child{id} if *id as usize >= author.nodes.len())) { return Err(SemanticError("retained child outside graph")); }
+        let role = match source.role.as_str() {
+            "heading" => SemanticRole::Heading {
+                level: source.level,
+            },
+            "paragraph" => SemanticRole::Paragraph,
+            "figure" => SemanticRole::Figure {
+                alt: source
+                    .alt
+                    .clone()
+                    .ok_or(SemanticError("image alternative is absent"))?,
+            },
+            "list" => SemanticRole::List {
+                numbering: SemanticListNumbering::None,
+            },
+            "list-item" => SemanticRole::ListItem,
+            "list-label" => SemanticRole::ListLabel,
+            "list-body" => SemanticRole::ListBody,
+            "table" => SemanticRole::Table,
+            "table-row" => SemanticRole::TableRow {
+                group: source.group,
+            },
+            "table-header" => SemanticRole::TableHeader {
+                scope: match source.scope.as_deref() {
+                    Some("row") => SemanticTableScope::Row,
+                    Some("column") => SemanticTableScope::Column,
+                    Some("both") => SemanticTableScope::Both,
+                    _ => return Err(SemanticError("table header scope is absent or unsupported")),
+                },
+                headers: resolve_headers(&source.headers)?,
+                row_span: source.row_span,
+                col_span: source.col_span,
+            },
+            "table-data" => SemanticRole::TableData {
+                headers: resolve_headers(&source.headers)?,
+                row_span: source.row_span,
+                col_span: source.col_span,
+            },
+            _ => return Err(SemanticError("unsupported retained semantic role")),
         };
-        let mut content = Vec::new();
-        // DOM traversal order, never recovered from a geometry or text match.
-        for tag in source.fragment_tags {
-            if !claimed_tags.insert(tag) {
-                return Err(SemanticError("ambiguous DOM semantic ownership"));
-            }
-            if let Some(items) = references.get_mut(&tag) {
-                // Stable box-tree and shaping source coordinates, not paint or
-                // page order, determine reading order across retained fragments.
-                items.sort_by_key(|(order, _)| *order);
-                if items.windows(2).any(|pair| {
-                    let a = pair[0].0;
-                    let b = pair[1].0;
-                    (a.inline_item_index, a.shaping_result_index)
-                        == (b.inline_item_index, b.shaping_result_index)
-                        && a.source_end > b.source_start
-                }) {
-                    return Err(SemanticError("overlapping semantic source fragments"));
-                }
-                content.extend(items.iter().map(|(_, reference)| *reference));
+        let mut items = Vec::new();
+        let legacy = source
+            .fragment_tags
+            .iter()
+            .map(|&tag_id| RetainedSemanticItem::Source {
+                tag_id,
+                source_kind: "text".into(),
+            })
+            .collect::<Vec<_>>();
+        if author.version == 2 && !legacy.is_empty()
+            || author.version == 1 && !source.items.is_empty()
+        {
+            return Err(SemanticError("mixed retained semantic schema versions"));
+        }
+        for item in if author.version == 1 {
+            &legacy
+        } else {
+            &source.items
+        } {
+            match item {
+                RetainedSemanticItem::Child { id } => items.push(SemanticItem::Child(*id)),
+                RetainedSemanticItem::Source {
+                    tag_id,
+                    source_kind,
+                } => {
+                    let Some(mut content) = references.remove(&(*tag_id, source_kind.clone()))
+                    else {
+                        if source_kind == "text" {
+                            continue;
+                        }
+                        return Err(SemanticError("semantic source has no captured content"));
+                    };
+                    content.sort_by_key(|(order, ..)| *order);
+                    for pair in content.windows(2) {
+                        if let (Some(a), Some(b)) = (pair[0].0, pair[1].0) {
+                            if a.inline_item_index == b.inline_item_index
+                                && a.shaping_result_index == b.shaping_result_index
+                                && a.source_end > b.source_start
+                            {
+                                return Err(SemanticError("overlapping semantic source ranges"));
+                            }
+                        }
+                    }
+                    for (_, reference, marker) in content {
+                        if let Some(style) = marker {
+                            if marker_styles
+                                .insert(source.id, style.clone())
+                                .is_some_and(|previous| previous != style)
+                            {
+                                return Err(SemanticError("mixed list label styles"));
+                            }
+                        }
+                        items.push(SemanticItem::Content(reference));
+                    }
+                },
             }
         }
         nodes.push(SemanticNode {
             id: source.id,
-            parent: None,
+            parent: source.parent,
             role,
-            content,
+            items,
+        });
+    }
+    for &tag in &author.decorative_images {
+        let content = references
+            .remove(&(tag, "image".into()))
+            .ok_or(SemanticError("decorative image has no captured image"))?;
+        for (_, reference, _) in content {
+            artifacts.push(SemanticArtifact {
+                reference,
+                kind: SemanticArtifactKind::DecorativeImage,
+            });
+        }
+    }
+    for index in 0..nodes.len() {
+        if matches!(nodes[index].role, SemanticRole::List { .. }) {
+            let mut styles = HashSet::new();
+            for li in nodes[index].children() {
+                for label in nodes
+                    .get(li as usize)
+                    .ok_or(SemanticError("list child outside graph"))?
+                    .children()
+                {
+                    if matches!(
+                        nodes.get(label as usize).map(|n| &n.role),
+                        Some(SemanticRole::ListLabel)
+                    ) {
+                        styles.insert(
+                            marker_styles
+                                .get(&label)
+                                .ok_or(SemanticError("list label has no retained marker style"))?
+                                .as_str(),
+                        );
+                    }
+                }
+            }
+            if styles.len() != 1 {
+                return Err(SemanticError("list numbering is not uniform"));
+            }
+            let numbering = match *styles.iter().next().unwrap() {
+                "disc" => SemanticListNumbering::Unordered,
+                "decimal" => SemanticListNumbering::Decimal,
+                "lower-roman" => SemanticListNumbering::LowerRoman,
+                "upper-roman" => SemanticListNumbering::UpperRoman,
+                "lower-alpha" | "lower-latin" => SemanticListNumbering::LowerAlpha,
+                "upper-alpha" | "upper-latin" => SemanticListNumbering::UpperAlpha,
+                _ => return Err(SemanticError("list marker style is not implemented")),
+            };
+            nodes[index].role = SemanticRole::List { numbering };
+        }
+    }
+    let mut owner = HashMap::new();
+    for node in &nodes {
+        for reference in node.content() {
+            owner.insert(reference, node.id);
+        }
+    }
+    for (reference, original) in repeated {
+        let mut header = owner.get(&original).copied();
+        while let Some(id) = header {
+            let node = nodes
+                .get(id as usize)
+                .ok_or(SemanticError("header owner outside graph"))?;
+            if matches!(node.role, SemanticRole::TableHeader { .. }) {
+                break;
+            }
+            header = node.parent;
+        }
+        artifacts.push(SemanticArtifact {
+            reference,
+            kind: SemanticArtifactKind::RepeatedTableHeader {
+                original,
+                header: header.ok_or(SemanticError("repeat original has no table header owner"))?,
+            },
         });
     }
     let semantics = DocumentSemantics {
         title: author.title,
         language: author.language,
         nodes,
-        artifacts: Vec::new(),
+        artifacts,
     };
     semantics.validate(scene)?;
     Ok(semantics)
@@ -3607,6 +3894,8 @@ struct RetainedLogicalTextOrder {
 #[serde(deny_unknown_fields)]
 struct CaptureTextRun {
     #[serde(default)]
+    list_marker_style: Option<String>,
+    #[serde(default)]
     logical_source_order: Option<RetainedLogicalTextOrder>,
     text: String,
     font_instance_id: Option<String>,
@@ -4424,7 +4713,7 @@ mod tests {
         assert_eq!(semantics.title, "Author title");
         assert_eq!(semantics.nodes[0].role, SemanticRole::Heading { level: 1 });
         assert_eq!(
-            semantics.nodes[0].content,
+            semantics.nodes[0].content().collect::<Vec<_>>(),
             vec![SemanticContentRef {
                 page_index: 0,
                 operation_index: 0
@@ -4450,8 +4739,7 @@ mod tests {
         let semantics = capture.document_semantics.unwrap().unwrap();
         assert_eq!(
             semantics.nodes[0]
-                .content
-                .iter()
+                .content()
                 .map(|r| r.operation_index)
                 .collect::<Vec<_>>(),
             vec![1, 0]

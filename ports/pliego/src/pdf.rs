@@ -14,7 +14,8 @@ use krilla::image::Image;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule as PdfFillRule, Stroke as PdfStroke};
-use krilla::tagging::{Artifact, ContentTag, Identifier, SpanTag, Tag as StructureTag, TagGroup, TagTree};
+use krilla::tagging::{Artifact, ArtifactType, ContentTag, Identifier, ListNumbering,
+    SpanTag, TableHeaderScope, Tag as StructureTag, TagGroup, TagId, TagTree};
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
 use unicode_segmentation::UnicodeSegmentation;
@@ -23,7 +24,8 @@ use vello_cpu::kurbo::{BezPath, PathEl};
 
 use crate::image_limits::{ImageBudget, ImageLimitExceeded, check_encoded_bytes};
 use crate::image_orientation::{jpeg_orientation, normalized_transform};
-use crate::semantics::{DocumentSemantics, SemanticContentRef, SemanticRole};
+use crate::semantics::{DocumentSemantics, SemanticArtifactKind, SemanticContentRef,
+    SemanticItem, SemanticListNumbering, SemanticRole, SemanticTableScope};
 use crate::{Color, DocumentScene, FillRule, ImageLimit, Operation};
 
 const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
@@ -343,8 +345,9 @@ fn render_document_pdf_internal<'font, 'image>(
         }
         document.set_metadata(metadata);
     }
-    let artifacts = semantics.map(|semantics| semantics.artifacts.iter().copied()
-        .collect::<std::collections::HashSet<_>>()).unwrap_or_default();
+    let artifacts = semantics.map(|semantics| semantics.artifacts.iter()
+        .map(|artifact| (artifact.reference, artifact.kind))
+        .collect::<HashMap<_, _>>()).unwrap_or_default();
     let mut semantic_identifiers = HashMap::<SemanticContentRef, Identifier>::new();
     let mut images = HashMap::<String, CachedPdfImage>::new();
     let mut image_budget = ImageBudget::default();
@@ -369,13 +372,19 @@ fn render_document_pdf_internal<'font, 'image>(
                 // Validation covers every operation exactly once and refuses
                 // unsupported links. Only author-classified artifacts are excluded.
                 if semantics.is_some() {
-                    let tag = if artifacts.contains(&content_ref) {
-                        ContentTag::Artifact(Artifact::default())
-                    } else {
+                    let tag = if let Some(kind) = artifacts.get(&content_ref) {
+                        let kind = match kind {
+                            SemanticArtifactKind::RepeatedTableHeader { .. } => ArtifactType::PaginationOther,
+                            SemanticArtifactKind::DecorativeImage | SemanticArtifactKind::Decoration => ArtifactType::Layout,
+                        };
+                        ContentTag::Artifact(Artifact::with_kind(kind))
+                    } else if matches!(operation, Operation::Text { .. }) {
                         ContentTag::Span(SpanTag::empty())
+                    } else {
+                        ContentTag::Other
                     };
                     let identifier = surface.start_tagged(tag);
-                    if !artifacts.contains(&content_ref) {
+                    if !artifacts.contains_key(&content_ref) {
                         semantic_identifiers.insert(content_ref, identifier);
                     }
                 }
@@ -643,26 +652,38 @@ fn semantic_tag_tree(
     identifiers: &mut HashMap<SemanticContentRef, Identifier>,
 ) -> Result<TagTree, PdfError> {
     let mut tree = TagTree::new().with_lang(Some(semantics.language.clone()));
-    // The admitted vocabulary contains text-owning headings and paragraphs.
-    // Mixed parent text/children is rejected instead of inventing interleaving.
+    // Parent IDs precede their children. Build bottom-up, consuming each child
+    // once, but append items in the exact retained source order. An item's MCID
+    // may belong to any page; pagination never splits or duplicates its owner.
+    let mut groups = vec![None; semantics.nodes.len()];
+    for node in semantics.nodes.iter().rev() {
+        let mut group = semantic_tag_group(node)?;
+        for item in &node.items {
+            match item {
+                SemanticItem::Content(content_ref) => {
+                    let identifier = identifiers.remove(content_ref)
+                        .ok_or_else(|| PdfError::InvalidSemantics("semantic content was not painted".into()))?;
+                    group.push(identifier);
+                },
+                SemanticItem::Child(id) => {
+                    let child = groups.get_mut(*id as usize).and_then(Option::take)
+                        .ok_or_else(|| PdfError::InvalidSemantics("semantic child was absent or consumed twice".into()))?;
+                    group.push(child);
+                },
+            }
+        }
+        let target = groups.get_mut(node.id as usize)
+            .ok_or_else(|| PdfError::InvalidSemantics("semantic node ID outside tree".into()))?;
+        *target = Some(group);
+    }
     for node in &semantics.nodes {
-        if node.parent.is_some() {
-            return Err(PdfError::InvalidSemantics("nested text roles are not implemented".into()));
+        if node.parent.is_none() {
+            tree.push(groups[node.id as usize].take()
+                .ok_or_else(|| PdfError::InvalidSemantics("semantic root was consumed".into()))?);
         }
-        let mut group = match node.role {
-            SemanticRole::Heading { level } => TagGroup::new(StructureTag::Hn(
-                std::num::NonZeroU16::new(u16::from(level))
-                    .ok_or_else(|| PdfError::InvalidSemantics("zero heading level".into()))?,
-                None,
-            )),
-            SemanticRole::Paragraph => TagGroup::new(StructureTag::P),
-        };
-        for content_ref in &node.content {
-            let identifier = identifiers.remove(content_ref)
-                .ok_or_else(|| PdfError::InvalidSemantics("semantic content was not painted".into()))?;
-            group.push(identifier);
-        }
-        tree.push(group);
+    }
+    if groups.iter().any(Option::is_some) {
+        return Err(PdfError::InvalidSemantics("semantic node is disconnected from the document".into()));
     }
     if !identifiers.is_empty() {
         return Err(PdfError::InvalidSemantics("painted content has no semantic owner".into()));
@@ -670,10 +691,60 @@ fn semantic_tag_tree(
     Ok(tree)
 }
 
+fn semantic_header_id(id: u32) -> TagId {
+    TagId::from(format!("pliego-semantic-{id}").into_bytes())
+}
+
+fn semantic_tag_group(node: &crate::semantics::SemanticNode) -> Result<TagGroup, PdfError> {
+    let span = |value: u32| {
+        if value > i32::MAX as u32 {
+            return Err(PdfError::InvalidSemantics("table cell span exceeds the PDF integer range".into()));
+        }
+        std::num::NonZeroU32::new(value)
+            .ok_or_else(|| PdfError::InvalidSemantics("zero table cell span".into()))
+    };
+    Ok(match &node.role {
+        SemanticRole::Heading { level } => TagGroup::new(StructureTag::Hn(
+            std::num::NonZeroU16::new(u16::from(*level))
+                .ok_or_else(|| PdfError::InvalidSemantics("zero heading level".into()))?, None)),
+        SemanticRole::Paragraph => TagGroup::new(StructureTag::P),
+        SemanticRole::Figure { alt } => TagGroup::new(StructureTag::Figure(Some(alt.clone()))),
+        SemanticRole::List { numbering } => TagGroup::new(StructureTag::L(match numbering {
+            SemanticListNumbering::None => ListNumbering::None,
+            SemanticListNumbering::Unordered => ListNumbering::Disc,
+            SemanticListNumbering::Decimal => ListNumbering::Decimal,
+            SemanticListNumbering::LowerRoman => ListNumbering::LowerRoman,
+            SemanticListNumbering::UpperRoman => ListNumbering::UpperRoman,
+            SemanticListNumbering::LowerAlpha => ListNumbering::LowerAlpha,
+            SemanticListNumbering::UpperAlpha => ListNumbering::UpperAlpha,
+        })),
+        SemanticRole::ListItem => TagGroup::new(StructureTag::LI),
+        SemanticRole::ListLabel => TagGroup::new(StructureTag::Lbl),
+        SemanticRole::ListBody => TagGroup::new(StructureTag::LBody),
+        SemanticRole::Table => TagGroup::new(StructureTag::Table),
+        SemanticRole::TableRow { .. } => TagGroup::new(StructureTag::TR),
+        SemanticRole::TableHeader { scope, headers, row_span, col_span } => {
+            let scope = match scope {
+                SemanticTableScope::Row => TableHeaderScope::Row,
+                SemanticTableScope::Column => TableHeaderScope::Column,
+                SemanticTableScope::Both => TableHeaderScope::Both,
+            };
+            TagGroup::new(StructureTag::TH(scope).with_id(Some(semantic_header_id(node.id)))
+                .with_headers((!headers.is_empty()).then(|| headers.iter().copied().map(semantic_header_id)))
+                .with_row_span(Some(span(*row_span)?)).with_col_span(Some(span(*col_span)?)))
+        },
+        SemanticRole::TableData { headers, row_span, col_span } => {
+            TagGroup::new(StructureTag::TD
+                .with_headers((!headers.is_empty()).then(|| headers.iter().copied().map(semantic_header_id)))
+                .with_row_span(Some(span(*row_span)?)).with_col_span(Some(span(*col_span)?)))
+        },
+    })
+}
+
 #[cfg(test)]
 mod semantic_pdf20_tests {
     use super::*;
-    use crate::semantics::SemanticNode;
+    use crate::semantics::{SemanticArtifact, SemanticNode};
     use crate::{Glyph, OperationMeta, Page, Size, Utf8Range};
 
     const FONT: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
@@ -692,9 +763,9 @@ mod semantic_pdf20_tests {
         let semantics = DocumentSemantics { title: "Fixture title".into(), language: "en-US".into(),
             nodes: vec![
                 SemanticNode { id: 0, parent: None, role: SemanticRole::Heading { level: 1 },
-                    content: vec![SemanticContentRef { page_index: 0, operation_index: 1 }] },
+                    items: vec![SemanticItem::Content(SemanticContentRef { page_index: 0, operation_index: 1 })] },
                 SemanticNode { id: 1, parent: None, role: SemanticRole::Paragraph,
-                    content: vec![SemanticContentRef { page_index: 0, operation_index: 0 }] },
+                    items: vec![SemanticItem::Content(SemanticContentRef { page_index: 0, operation_index: 0 })] },
             ], artifacts: vec![] };
         (scene, semantics)
     }
@@ -809,7 +880,10 @@ mod semantic_pdf20_tests {
     fn real_content_cannot_be_silently_classified_as_artifact() {
         let (scene, mut semantics) = scene_and_semantics();
         let paragraph = semantics.nodes.pop().unwrap();
-        semantics.artifacts.extend(paragraph.content);
+        semantics.artifacts.extend(paragraph.items.into_iter().filter_map(|item| match item {
+            SemanticItem::Content(reference) => Some(SemanticArtifact { reference, kind: SemanticArtifactKind::Decoration }),
+            SemanticItem::Child(_) => None,
+        }));
         assert!(matches!(render_document_pdf_with_semantics(&scene, font, |_| None, &semantics),
             Err(PdfError::InvalidSemantics(_))));
     }
@@ -949,6 +1023,161 @@ mod semantic_pdf20_tests {
         assert!(matches!(result, Err(PdfError::InvalidUa2Text(message)) if message.contains("LastResort")));
         assert!(render_document_pdf(&scene, resolver, |_| None).is_ok());
         assert!(render_document_pdf_with_semantics(&scene, resolver, |_| None, &semantics).is_ok());
+    }
+
+    fn content(page_index: usize, operation_index: usize) -> SemanticItem {
+        SemanticItem::Content(SemanticContentRef { page_index, operation_index })
+    }
+
+    fn node(id: u32, parent: Option<u32>, role: SemanticRole, items: Vec<SemanticItem>) -> SemanticNode {
+        SemanticNode { id, parent, role, items }
+    }
+
+    fn text_operation(text: &str, glyph: u32) -> Operation {
+        let (mut scene, _) = scene_and_semantics();
+        let mut operation = scene.pages[0].operations.remove(0);
+        if let Operation::Text { text: value, glyphs, .. } = &mut operation {
+            *value = text.into();
+            glyphs[0].id = glyph;
+            glyphs[0].text_range = Some(Utf8Range { start: 0, end: text.len() as u32 });
+        }
+        operation
+    }
+
+    fn compact(value: &str) -> String {
+        value.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    fn parent_tree_refs(pdf: &str, key: usize) -> Vec<String> {
+        let root = pdf.split("endobj").find(|object| has_name(object,"Type","StructTreeRoot")).unwrap();
+        let nums = value_after_key(root,"Nums").unwrap().strip_prefix('[').unwrap().split(']').next().unwrap();
+        let tokens = nums.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(tokens.len() % 4,0);
+        let entry = tokens.chunks_exact(4).find(|entry| entry[0].parse::<usize>().unwrap() == key).unwrap();
+        assert_eq!(entry[3],"R");
+        let header = format!("{} {} obj",entry[1],entry[2]);
+        let object = pdf.split("endobj").find(|object| object.lines().any(|line| line == header)).unwrap();
+        let items = object.split_once('[').unwrap().1.split(']').next().unwrap().split_whitespace().collect::<Vec<_>>();
+        assert_eq!(items.len() % 3,0);
+        items.chunks_exact(3).map(|reference| {
+            assert_eq!(reference[2],"R");
+            reference.join(" ")
+        }).collect()
+    }
+
+    fn output_extended_fixture(name: &str, bytes: &[u8]) {
+        if let Some(directory) = std::env::var_os("PLIEGO_UA2_EXTENDED_TEST_OUTPUT_DIR") {
+            std::fs::write(std::path::Path::new(&directory).join(name), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn ua2_figure_alt_and_explicit_decorative_image_keep_one_structural_owner() {
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 2, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[255,0,0, 0,255,0, 0,0,255, 255,255,0]).unwrap();
+            writer.finish().unwrap();
+        }
+        let image = |x| Operation::Image { bounds: crate::Rect { x, y: 8., width: 8., height: 8. },
+            resource: "figure".into(), meta: OperationMeta::default() };
+        let scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. },
+            operations: vec![image(8.), image(32.)] });
+        let semantics = DocumentSemantics { title: "Authored image alternatives".into(), language: "en-US".into(),
+            nodes: vec![node(0, None, SemanticRole::Figure { alt: "Four colored squares".into() }, vec![content(0,0)])],
+            artifacts: vec![SemanticArtifact { reference: SemanticContentRef { page_index: 0, operation_index: 1 },
+                kind: SemanticArtifactKind::DecorativeImage }] };
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, |_| None, |_| Some(png.as_slice()), &semantics).unwrap();
+        output_extended_fixture("figure-decorative.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let figure = element(&pdf, "Figure");
+        assert!(value_after_key(figure, "Alt").unwrap().starts_with("(Four colored squares)"));
+        assert_eq!(pdf.split("endobj").filter(|object| has_name(object, "S", "Figure")).count(), 1);
+        assert_eq!(parent_tree_refs(&pdf,0),vec![reference(figure)]);
+        assert!(pdf.contains("http://iso.org/pdf2/ssn"));
+    }
+
+    #[test]
+    fn ua2_nested_list_preserves_labels_bodies_and_mixed_source_order() {
+        use skrifa::MetadataProvider;
+        let bullet = skrifa::FontRef::from_index(FONT,0).unwrap().charmap().map('•').unwrap().to_u32();
+        let scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. }, operations: vec![
+            text_operation("1",20), text_operation("A",36), text_operation("C",38),
+            text_operation("•",bullet), text_operation("B",37)] });
+        let semantics = DocumentSemantics { title: "Authored nested list".into(), language: "en-US".into(), artifacts: vec![],
+            nodes: vec![
+                node(0,None,SemanticRole::List { numbering: SemanticListNumbering::Decimal },vec![SemanticItem::Child(1)]),
+                node(1,Some(0),SemanticRole::ListItem,vec![SemanticItem::Child(2),SemanticItem::Child(3)]),
+                node(2,Some(1),SemanticRole::ListLabel,vec![content(0,0)]),
+                node(3,Some(1),SemanticRole::ListBody,vec![content(0,1),SemanticItem::Child(4),content(0,2)]),
+                node(4,Some(3),SemanticRole::List { numbering: SemanticListNumbering::Unordered },vec![SemanticItem::Child(5)]),
+                node(5,Some(4),SemanticRole::ListItem,vec![SemanticItem::Child(6),SemanticItem::Child(7)]),
+                node(6,Some(5),SemanticRole::ListLabel,vec![content(0,3)]),
+                node(7,Some(5),SemanticRole::ListBody,vec![content(0,4)]),
+            ] };
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        output_extended_fixture("nested-list.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let lists = pdf.split("endobj").filter(|object| has_name(object,"S","L")).collect::<Vec<_>>();
+        assert_eq!(lists.len(),2);
+        let nested = lists.iter().find(|object| has_name(object,"ListNumbering","Disc")).unwrap();
+        assert!(lists.iter().any(|object| has_name(object,"ListNumbering","Decimal")));
+        let body = pdf.split("endobj").find(|object| has_name(object,"S","LBody")
+            && compact(value_after_key(object,"K").unwrap()).starts_with(&format!("[1{}2]",compact(&reference(nested))))).unwrap();
+        let bodies = pdf.split("endobj").filter(|object| has_name(object,"S","LBody")).collect::<Vec<_>>();
+        let inner_body = bodies.iter().find(|object| reference(object)!=reference(body)).unwrap();
+        let labels = pdf.split("endobj").filter(|object| has_name(object,"S","Lbl")).collect::<Vec<_>>();
+        let outer_label = labels.iter().find(|object| value_after_key(object,"K").unwrap().starts_with("[0]")).unwrap();
+        let inner_label = labels.iter().find(|object| value_after_key(object,"K").unwrap().starts_with("[3]")).unwrap();
+        assert_eq!(parent_tree_refs(&pdf,0),vec![reference(outer_label),reference(body),reference(body),
+            reference(inner_label),reference(inner_body)]);
+    }
+
+    #[test]
+    fn ua2_table_preserves_typed_headers_spans_and_cross_page_cell_ownership() {
+        let first = Page { size: Size { width: 100., height: 100. }, operations: vec![
+            text_operation("A",36),text_operation("B",37),text_operation("C",38)] };
+        let mut scene = DocumentScene::new(first);
+        scene.pages.push(Page { size: Size { width: 100., height: 100. }, operations: vec![
+            text_operation("A",36),text_operation("D",39)] });
+        let semantics = DocumentSemantics { title: "Authored paginated table".into(), language: "en-US".into(),
+            nodes: vec![
+                node(0,None,SemanticRole::Table,vec![SemanticItem::Child(1),SemanticItem::Child(3),SemanticItem::Child(6)]),
+                node(1,Some(0),SemanticRole::TableRow { group: 0 },vec![SemanticItem::Child(2)]),
+                node(2,Some(1),SemanticRole::TableHeader { scope: SemanticTableScope::Column,headers:vec![],row_span:1,col_span:2 },vec![content(0,0)]),
+                node(3,Some(0),SemanticRole::TableRow { group: 0 },vec![SemanticItem::Child(4),SemanticItem::Child(5)]),
+                node(4,Some(3),SemanticRole::TableHeader { scope: SemanticTableScope::Row,headers:vec![2],row_span:2,col_span:1 },vec![content(0,1)]),
+                node(5,Some(3),SemanticRole::TableData { headers:vec![2,4],row_span:1,col_span:1 },vec![content(0,2)]),
+                node(6,Some(0),SemanticRole::TableRow { group: 0 },vec![SemanticItem::Child(7)]),
+                node(7,Some(6),SemanticRole::TableData { headers:vec![2,4],row_span:1,col_span:1 },vec![content(1,1)]),
+            ], artifacts:vec![SemanticArtifact { reference: SemanticContentRef {page_index:1,operation_index:0},
+                kind:SemanticArtifactKind::RepeatedTableHeader {
+                    original:SemanticContentRef { page_index:0,operation_index:0 }, header:2 } }] };
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        output_extended_fixture("table-spans-pages.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let headers = pdf.split("endobj").filter(|object| has_name(object,"S","TH")).collect::<Vec<_>>();
+        assert_eq!(headers.len(),2,"the repeated header paint has no duplicate TH");
+        let column = headers.iter().find(|object| has_name(object,"Scope","Column")).unwrap();
+        let row = headers.iter().find(|object| has_name(object,"Scope","Row")).unwrap();
+        let id = |value| format!("({})",String::from_utf8(semantic_header_id(value).as_bytes().to_vec()).unwrap());
+        assert!(value_after_key(column,"ID").unwrap().starts_with(&id(2)));
+        assert!(value_after_key(row,"ID").unwrap().starts_with(&id(4)));
+        assert!(value_after_key(column,"ColSpan").unwrap().starts_with('2'));
+        assert!(value_after_key(row,"RowSpan").unwrap().starts_with('2'));
+        assert!(compact(value_after_key(row,"Headers").unwrap()).starts_with(&format!("[{}]",id(2))));
+        let data = pdf.split("endobj").filter(|object| has_name(object,"S","TD")).collect::<Vec<_>>();
+        assert_eq!(data.len(),2);
+        for cell in &data { assert!(compact(value_after_key(cell,"Headers").unwrap()).starts_with(&format!("[{}{}]",id(2),id(4)))); }
+        let first = data.iter().find(|object| value_after_key(object,"K").unwrap().starts_with("[2]")).unwrap();
+        let second = data.iter().find(|object| value_after_key(object,"K").unwrap().starts_with("[0]")).unwrap();
+        assert_ne!(value_after_key(first,"Pg").unwrap().split_whitespace().next(),
+            value_after_key(second,"Pg").unwrap().split_whitespace().next());
+        assert_eq!(parent_tree_refs(&pdf,0),vec![reference(column),reference(row),reference(first)]);
+        assert_eq!(parent_tree_refs(&pdf,1),vec![reference(second)]);
     }
 }
 

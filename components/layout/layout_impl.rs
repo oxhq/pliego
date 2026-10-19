@@ -436,6 +436,7 @@ impl Layout for LayoutThread {
         let display_list_debug_capture = display_list_debug_capture.as_ref()?;
         let mut font_capture = LayoutDebugFontCapture::default();
         let mut font_capture_warned = false;
+        let mut unsupported_list_counters = false;
         let fragments = {
             let fragment_tree = self.fragment_tree.borrow();
             let mut rows = Vec::new();
@@ -443,6 +444,11 @@ impl Layout for LayoutThread {
             fragment_tree
                 .as_ref()?
                 .find(|fragment, depth, containing_block| {
+                    if let Some(base)=fragment.base() {
+                        let retained_style=base.style();
+                        let counters=retained_style.get_counters();
+                        unsupported_list_counters |= counters.counter_reset.iter().next().is_some() || counters.counter_increment.iter().next().is_some();
+                    }
                     let kind = match fragment {
                         Fragment::LayoutRoot(_) => return None,
                         Fragment::Box(_) => "box",
@@ -531,6 +537,12 @@ impl Layout for LayoutThread {
                                 restore_continuation_prefix(&mut glyphs, prefix_len);
                             }
                             Some(LayoutDebugTextRun {
+                                list_marker_style: matches!(text_fragment.base.style().pseudo(), Some(PseudoElement::Marker))
+                                    .then(|| {
+                                        let style=text_fragment.base.style();
+                                        if style.get_counters().content.to_css_string()!="normal" || style.get_list().list_style_image.to_css_string()!="none" { "unsupported".to_owned() }
+                                        else { style.get_list().list_style_type.to_css_string() }
+                                    }),
                                 logical_source_order: text_fragment.sources.first().zip(text_fragment.text_ranges.first())
                                     .filter(|(first, _)| text_fragment.sources.iter().all(|source|
                                         (source.inline_item_index, source.shaping_result_index) ==
@@ -613,6 +625,15 @@ impl Layout for LayoutThread {
                     });
                     None::<()>
                 });
+            if unsupported_list_counters {
+                for row in &mut rows {
+                    if let Some(run) = row.text_run.as_mut() {
+                        if run.list_marker_style.is_some() {
+                            run.list_marker_style = Some("unsupported".to_owned());
+                        }
+                    }
+                }
+            }
             rows
         };
         let (font_resources, font_instances) = font_capture.into_entries();

@@ -67,6 +67,7 @@ ttf-parser = { workspace = true }
 unicode-segmentation = { workspace = true }
 url = { workspace = true }
 vello_cpu = { workspace = true }
+xml = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

@@ -661,6 +661,9 @@ pub struct LayoutDebugRectAppUnits {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LayoutDebugTextRun {
+    /// Layout-owned pseudo-marker classification, never inferred from glyph text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_marker_style: Option<String>,
     /// Source-authoritative logical order, absent when retention is ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_source_order: Option<LayoutDebugTextSourceOrder>,

@@ -39,6 +39,8 @@ final class PendingDocument
 
     private string $pageMargins;
 
+    private ?array $profile;
+
     /**
      * @param  array<string, mixed>  $data
      */
@@ -56,6 +58,14 @@ final class PendingDocument
         $this->timezone = $defaults->timezone;
         $this->pageSize = $defaults->pageSize;
         $this->pageMargins = $defaults->pageMargins;
+        $this->profile = $defaults->profile;
+    }
+
+    public function pdfUa2(): self
+    {
+        $this->profile = RenderOptions::PDFUA2_2024;
+
+        return $this;
     }
 
     public function pageSize(string $value): self
@@ -131,6 +141,7 @@ final class PendingDocument
                 mutations: $this->defaults->mutations,
                 hostWallMilliseconds: $this->defaults->hostWallMilliseconds,
                 diagnosticsRetention: $this->defaults->diagnosticsRetention,
+                profile: $this->profile,
             ),
             $this->assets,
             bridgeContext: [

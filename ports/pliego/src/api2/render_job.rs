@@ -53,12 +53,10 @@ impl ResolvedRenderJob {
         input.require_request_binding(&request)?;
         let root =
             closed_object(&request, "$", super::TOP_LEVEL_FIELDS).map_err(InvocationError::new)?;
-        if !required(root, "$", "profile")
-            .map_err(InvocationError::new)?
-            .is_null()
-        {
+        let profile = required(root, "$", "profile").map_err(InvocationError::new)?;
+        if !profile.is_null() && !super::is_ua2_profile(profile) {
             return Err(InvocationError::new(
-                "the inactive render plan supports only profile: null",
+                "the render plan supports only profile: null or pliego.profile.pdfua2-2024 version 1",
             ));
         }
 

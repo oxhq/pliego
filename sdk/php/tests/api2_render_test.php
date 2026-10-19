@@ -40,7 +40,7 @@ try {
         'DocumentEngine selects the exact API 2 tuple',
     );
 
-    foreach (['empty', 'profile'] as $probeMode) {
+    foreach (['empty'] as $probeMode) {
         putenv("PLIEGO_API2_PROBE_FAKE_MODE={$probeMode}");
         try {
             (new DocumentEngine(
@@ -52,6 +52,24 @@ try {
         } finally {
             putenv('PLIEGO_API2_PROBE_FAKE_MODE');
         }
+    }
+
+    putenv('PLIEGO_API2_PROBE_FAKE_MODE=profile');
+    try {
+        $profileContract = (new DocumentEngine(
+            [PHP_BINARY, __DIR__.'/fake_api2.php'],
+            $root.DIRECTORY_SEPARATOR.'profile-capable-work',
+        ))->contract();
+        api2RenderExpect(
+            $profileContract->select(DocumentEngine::requiredProtocol())['profile'] === null,
+            'advertised profiles do not implicitly select a conformance profile',
+        );
+        api2RenderExpect(
+            $profileContract->select(DocumentEngine::requiredProtocol(), RenderOptions::PDFUA2_2024) === null,
+            'a different advertised profile does not satisfy PDF/UA-2 selection',
+        );
+    } finally {
+        putenv('PLIEGO_API2_PROBE_FAKE_MODE');
     }
 
     putenv('PLIEGO_API2_RENDER_FAKE_MODE=success');

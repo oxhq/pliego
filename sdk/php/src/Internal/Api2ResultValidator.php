@@ -6,10 +6,12 @@ namespace Pliego\Php\Internal;
 
 use FilesystemIterator;
 use UnexpectedValueException;
+use Pliego\Php\RenderOptions;
 
 /** @internal */
 final class Api2ResultValidator
 {
+    private ?array $conformanceEvidence = null;
     private const RESULT_KEYS = [
         'schema',
         'version',
@@ -64,7 +66,7 @@ final class Api2ResultValidator
             ['requested', 'status', 'evidence'],
             'render result.conformance',
         );
-        if ($conformance !== [
+        if (($this->request['profile'] ?? null) === null && $conformance !== [
             'requested' => null,
             'status' => 'not-requested',
             'evidence' => null,
@@ -72,6 +74,16 @@ final class Api2ResultValidator
             throw new UnexpectedValueException(
                 'profile-null render result requires not-requested conformance without evidence',
             );
+        }
+        if (($this->request['profile'] ?? null) !== null) {
+            self::assertLiteral($this->request['profile'], RenderOptions::PDFUA2_2024, 'request.profile');
+            self::assertLiteral($conformance['requested'], $this->request['profile'], 'conformance.requested');
+            if ($result['status'] === 'success') {
+                self::assertLiteral($conformance['status'], 'satisfied', 'conformance.status');
+                $this->conformanceEvidence = $this->profileResourceReference($conformance['evidence'], 'pliego.conformance-evidence.pdfua2-2024', 'application/vnd.pliego.conformance-evidence+json');
+            } elseif (!in_array($conformance['status'], ['failed', 'not-evaluated'], true) || $conformance['evidence'] !== null) {
+                throw new UnexpectedValueException('failed profile render cannot claim satisfaction or published evidence');
+            }
         }
 
         $this->validateInputClosure();
@@ -296,11 +308,17 @@ final class Api2ResultValidator
         if ($sceneDocument['request_page'] !== $this->request['page']) {
             throw new UnexpectedValueException('document scene does not echo request page authority');
         }
-        if ($sceneDocument['semantic_layer'] !== null) {
+        if (($this->request['profile'] ?? null) === null && $sceneDocument['semantic_layer'] !== null) {
             throw new UnexpectedValueException('profile-null document scene requires semantic_layer null');
         }
         $expectedPageSize = $this->requestPageDimensions();
         $sceneResources = [];
+        $semantics = null;
+        if (($this->request['profile'] ?? null) !== null) {
+            $semantics = $this->profileResourceReference($sceneDocument['semantic_layer'], 'pliego.document-semantics.pdfua2-2024', 'application/vnd.pliego.document-semantics+json');
+            $sceneResources[$semantics['resource']] = $semantics['media_type'];
+            $sceneResources[$this->conformanceEvidence['resource']] = $this->conformanceEvidence['media_type'];
+        }
         $pages = self::list($sceneDocument['pages'], 'document scene.pages', 1, 4_294_967_295);
         foreach ($pages as $index => $page) {
             $pagePath = "document scene.pages[{$index}]";
@@ -433,6 +451,28 @@ final class Api2ResultValidator
         if ($expectedResourcePaths !== $resourcePaths) {
             throw new UnexpectedValueException('bundle resources do not exactly close document scene references');
         }
+        if ($semantics !== null) {
+            $semanticDocument = $this->readProfileResource($semantics, $deliveryRoot);
+            self::assertKeys($semanticDocument, ['schema', 'version', 'profile', 'document'], 'semantics resource');
+            self::assertLiteral($semanticDocument['schema'] ?? null, $semantics['schema'], 'semantics.schema');
+            self::assertLiteral($semanticDocument['version'] ?? null, 1, 'semantics.version');
+            self::assertLiteral($semanticDocument['profile'] ?? null, $this->request['profile'], 'semantics.profile');
+            $document = self::object($semanticDocument['document'], 'semantics.document');
+            self::assertKeys($document, ['title', 'language', 'nodes', 'artifacts'], 'semantics.document');
+            if (!is_string($document['title']) || trim($document['title']) === '' || !is_string($document['language']) || trim($document['language']) === '' || !is_array($document['nodes']) || !array_is_list($document['nodes']) || $document['nodes'] === [] || !is_array($document['artifacts']) || !array_is_list($document['artifacts'])) {
+                throw new UnexpectedValueException('semantics document requires title, language, nodes and artifact list');
+            }
+            $evidence = $this->readProfileResource($this->conformanceEvidence, $deliveryRoot);
+            self::assertKeys($evidence, ['schema', 'version', 'profile', 'pdf_sha256', 'scene_sha256', 'semantics_sha256', 'engine', 'validation'], 'conformance evidence');
+            self::assertLiteral($evidence['schema'], $this->conformanceEvidence['schema'], 'evidence.schema');
+            self::assertLiteral($evidence['version'], 1, 'evidence.version');
+            self::assertLiteral($evidence['profile'], $this->request['profile'], 'evidence.profile');
+            self::assertLiteral($evidence['pdf_sha256'], $pdf['sha256'], 'evidence.pdf_sha256');
+            self::assertLiteral($evidence['scene_sha256'], $scene['sha256'], 'evidence.scene_sha256');
+            self::assertLiteral($evidence['semantics_sha256'], $semantics['resource'], 'evidence.semantics_sha256');
+            self::assertLiteral($evidence['engine'], $this->engine, 'evidence.engine');
+            $this->validateOfficialReport($evidence['validation'], $pdf);
+        }
 
         [$actualFiles, $actualDirectories] = $this->collectTree($deliveryRoot);
         sort($expectedFiles, SORT_STRING);
@@ -440,6 +480,56 @@ final class Api2ResultValidator
         sort($expectedDirectories, SORT_STRING);
         if ($actualFiles !== $expectedFiles || $actualDirectories !== $expectedDirectories) {
             throw new UnexpectedValueException('delivery tree contains missing or unmanifested entries');
+        }
+    }
+
+    private function profileResourceReference(mixed $value, string $schema, string $media): array
+    {
+        $value = self::object($value, 'profile resource');
+        self::assertKeys($value, ['schema', 'version', 'profile', 'resource', 'media_type'], 'profile resource');
+        self::assertLiteral($value['schema'], $schema, 'profile resource.schema');
+        self::assertLiteral($value['version'], 1, 'profile resource.version');
+        self::assertLiteral($value['profile'], $this->request['profile'], 'profile resource.profile');
+        self::assertLiteral($value['media_type'], $media, 'profile resource.media_type');
+        if (!is_string($value['resource']) || preg_match('/^sha256:[0-9a-f]{64}$/D', $value['resource']) !== 1) {
+            throw new UnexpectedValueException('invalid profile content address');
+        }
+        return $value;
+    }
+
+    private function readProfileResource(array $reference, string $deliveryRoot): array
+    {
+        $path = $deliveryRoot.'/resources/'.substr($reference['resource'], 7);
+        $bytes = file_get_contents($path, false, null, 0, 134_217_729);
+        if (!is_string($bytes) || strlen($bytes) > 134_217_728 || 'sha256:'.hash('sha256', $bytes) !== $reference['resource']) {
+            throw new UnexpectedValueException('profile resource bytes do not match their content address');
+        }
+        return CanonicalJson::decodeFrame($bytes, 'profile resource');
+    }
+
+    private function validateOfficialReport(mixed $validation, array $pdf): void
+    {
+        $validation = self::object($validation, 'official validation');
+        self::assertKeys($validation, ['schema', 'version', 'validator', 'validator_version', 'profile', 'java_sha256', 'jar_sha256', 'pdf_sha256', 'pdf_bytes', 'report'], 'official validation');
+        self::assertLiteral($validation['schema'], 'pliego.ua2-validation', 'validation.schema');
+        self::assertLiteral($validation['version'], 1, 'validation.version');
+        self::assertLiteral($validation['validator'], 'veraPDF', 'validation.validator');
+        self::assertLiteral($validation['validator_version'], '1.30.3', 'validation.validator_version');
+        self::assertLiteral($validation['profile'], 'ua2', 'validation.profile');
+        foreach (['java_sha256', 'jar_sha256', 'pdf_sha256'] as $key) {
+            if (!is_string($validation[$key]) || preg_match('/^[0-9a-f]{64}$/D', $validation[$key]) !== 1) {
+                throw new UnexpectedValueException('invalid official validation hash: '.$key);
+            }
+        }
+        self::assertLiteral($validation['jar_sha256'], '19f6edd5c92841a38d9b3b018a555b7ba173b13e4e0d29edecc232e5ba6c1d70', 'validation.jar_sha256');
+        self::assertLiteral('sha256:'.$validation['pdf_sha256'], $pdf['sha256'], 'validation.pdf_sha256');
+        self::assertLiteral($validation['pdf_bytes'], $pdf['bytes'], 'validation.pdf_bytes');
+        $report = self::object($validation['report'], 'validation.report');
+        self::assertKeys($report, ['passed_rules', 'passed_checks'], 'validation.report');
+        foreach (['passed_rules', 'passed_checks'] as $key) {
+            if (!is_int($report[$key]) || $report[$key] <= 0) {
+                throw new UnexpectedValueException('official validation must contain positive '.$key);
+            }
         }
     }
 

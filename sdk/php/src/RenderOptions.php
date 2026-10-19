@@ -9,6 +9,10 @@ use InvalidArgumentException;
 /** Options for one deterministic, one-shot document render. */
 final readonly class RenderOptions
 {
+    public const PDFUA2_2024 = ['schema' => 'pliego.profile.pdfua2-2024', 'version' => 1];
+
+    /** @var array{schema: string, version: int}|null */
+    public ?array $profile;
     public string $locale;
     public string $timezone;
     public string $pageSize;
@@ -43,7 +47,12 @@ final readonly class RenderOptions
         int $mutations = 1_000_000,
         int $hostWallMilliseconds = 60_000,
         string $diagnosticsRetention = 'always',
+        ?array $profile = null,
     ) {
+        if ($profile !== null && $profile !== self::PDFUA2_2024) {
+            throw new InvalidArgumentException('profile must be null or the exact PDF/UA-2:2024 profile reference');
+        }
+        $this->profile = $profile;
         foreach ([
             'locale' => $locale,
             'timezone' => $timezone,

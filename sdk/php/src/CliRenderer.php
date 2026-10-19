@@ -82,6 +82,9 @@ final class CliRenderer
             'cleanup' => 0,
         ];
         $options ??= new RenderOptions();
+        if ($options->profile !== null) {
+            throw new InvalidArgumentException('API 1 cannot render a selected conformance profile; use DocumentEngine API 2');
+        }
         foreach ([$inputBundle, $output, $artifacts] as $path) {
             if (!$this->isAbsolutePath($path) || str_contains($path, "\0")) {
                 throw new InvalidArgumentException("render paths must be absolute: {$path}");

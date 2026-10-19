@@ -12,6 +12,39 @@ profile-null API 2 tuple and adds the bounded rendering changes described in the
 composer require oxhq/pliego-php:^0.3.3
 ```
 
+## Explicit PDF/UA-2 candidate profile
+
+The development candidate can request the exact PDF/UA-2:2024 profile explicitly.
+Configure the trusted validator with absolute Java/JAR paths and their SHA-256 pins;
+the runtime advertises this profile only with that configuration. The ordinary
+profile-null path remains the default. Use the same configured command for render
+and retained preview:
+
+```php
+$command = [$binary, '--pdfua2-validator-config', '/absolute/private/ua2-validator.json'];
+$engine = new Pliego\Php\DocumentEngine($command, $renderWorkDirectory);
+$result = $engine->render(
+    '<!doctype html><html lang="en"><head><title>Example</title></head>'
+        .'<body><h1>Example</h1><p>One paragraph.</p></body></html>',
+    new Pliego\Php\RenderOptions(profile: Pliego\Php\RenderOptions::PDFUA2_2024),
+);
+$originalHash = hash('sha256', $result->bytes());
+$preview = (new Pliego\Php\PreviewEngine($command, $previewWorkDirectory))->preview($result);
+// Present the preview for review before acknowledging this retained generation.
+$reviewed = $preview->approve();
+$frozenPdf = $reviewed->result()->bytes(); // reads the existing PDF; no render
+if (!hash_equals($originalHash, hash('sha256', $frozenPdf))) {
+    throw new RuntimeException('Reviewed PDF identity changed');
+}
+```
+
+The admitted vocabulary is bounded: headings/paragraphs, figures with authored
+alternative text, explicitly decorative images, lists and typed table/header
+associations. Unsupported authoring fails rather than being silently reclassified.
+The SDK verifies deterministic evidence and resource identities; official veraPDF
+1.30.3 checks machine-verifiable UA2 requirements on each admitted PDF. Human review
+and assistive-technology acceptance remain unverified; this capability does not
+establish arbitrary-document support or completion of the public release gates.
 ## API 2 rendering
 
 `DocumentEngine` probes the executable, selects the exact public API 2 tuple, stages a canonical

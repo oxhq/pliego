@@ -6469,6 +6469,17 @@ document.fonts.ready.then(() => {
             "inline-quote",
             "image-alt",
             "image-no-alt",
+            "list-wrapper",
+            "list-custom-counter",
+            "list-custom-marker",
+            "decorative-image",
+            "ordered-list",
+            "table-associations",
+            "table-spans",
+            "table-multipage",
+            "all-roles",
+            "table-unknown-headers",
+            "table-cross-group-span",
         ] {
             let output = run_isolated_test(
                 "document_session::tests::isolated_author_semantics_fixture",
@@ -6498,7 +6509,21 @@ document.fonts.ready.then(() => {
         let bundle = TempBundle::new(&format!("author-semantics-{case}"));
         let fixture_root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/fixtures/minimal-static");
-        if case == "multipage-paragraph" {
+        if matches!(
+            case.as_str(),
+            "multipage-paragraph"
+                | "image-alt"
+                | "decorative-image"
+                | "nested-list"
+                | "ordered-list"
+                | "unowned-table"
+                | "table-associations"
+                | "table-spans"
+                | "table-multipage"
+                | "all-roles"
+                | "table-unknown-headers"
+                | "table-cross-group-span"
+        ) {
             let font_root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/business-representative/assets");
             fs::copy(
@@ -6516,20 +6541,54 @@ document.fonts.ready.then(() => {
             .collect::<Vec<_>>()
             .join(" ");
         let repeated = format!("<h1>Heading</h1><p>{multipage_text}</p>");
+        let table_rows=(0..100).map(|index|format!("<tr><th id='r{index}' scope='row' headers='item'>Row{index:03}</th><td headers='value r{index}'>Café {index:03}</td></tr>")).collect::<String>();
+        let table_paged = format!(
+            "<h1>Table</h1><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody>{table_rows}</tbody></table>"
+        );
+        let all_roles = "<h1>Business report</h1><p>Café report.</p><img src='image.png' alt='Authored fixture diagram'><img src='image.png' alt=''><ul><li>Alpha</li><li>Beta</li></ul><ol><li>First</li><li>Second</li></ol><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody><tr><th id='r0' scope='row' headers='item'>Row000</th><td headers='value r0'>Café 000</td></tr></tbody></table>";
         let body = match case.as_str() {
             "multipage-paragraph" => repeated.as_str(),
+            "table-multipage" => table_paged.as_str(),
+            "all-roles" => all_roles,
+            "ordered-list" => {
+                "<h1>List</h1><ol><li>First</li><li style='display:none' value='20'>Hidden</li><li>Third</li></ol>"
+            },
+            "decorative-image" => {
+                "<h1>Figure</h1><p>Decoration follows.</p><img src='image.png' alt=''>"
+            },
+            "table-associations" => {
+                "<h1>Table</h1><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody><tr><th id='r0' scope='row' headers='item'>Row000</th><td headers='value r0'>Café 000</td></tr></tbody></table>"
+            },
+            "table-spans" => {
+                "<h1>Spans</h1><table><thead><tr><th id='top' scope='col' colspan='2'>Values</th></tr></thead><tbody><tr><th id='left' scope='row' rowspan='0' headers='top'>Rows</th><td headers='top left'>Café 001</td></tr><tr><td headers='top left'>Café 002</td></tr></tbody></table>"
+            },
+            "table-unknown-headers" => {
+                "<h1>Table</h1><table><tr><th scope='col' id='a'>A</th></tr><tr><td headers='missing'>B</td></tr></table>"
+            },
+            "table-cross-group-span" => {
+                "<h1>Table</h1><table><thead><tr><th scope='col' rowspan='2'>A</th></tr></thead><tbody><tr><td>B</td></tr></tbody></table>"
+            },
             "heading-paragraph" => "<h1>Heading</h1><p>First <span>second</span> third.</p>",
             "aria-override" => "<h1 aria-label='Different'>Heading</h1><p>Paragraph</p>",
             "language-override" => "<h1>Heading</h1><p><span lang='fr'>Paragraph</span></p>",
             "unowned-table" => {
                 "<h1>Heading</h1><p>Paragraph</p><table><tr><td><p>Cell</p></td></tr></table>"
             },
-            "nested-list" => "<h1>Heading</h1><ul><li><p>Paragraph</p></li></ul>",
+            "nested-list" => {
+                "<h1>Heading</h1><ul><li><p>First item</p><ul style='list-style-type:disc'><li>Nested item</li></ul></li><li><p>Second item</p></li></ul>"
+            },
             "inline-emphasis" => "<h1>Heading</h1><p><strong>Paragraph</strong></p>",
             "inline-code" => "<h1>Heading</h1><p>Use <code>x()</code></p>",
             "inline-quote" => "<h1>Heading</h1><p><q>Quotation</q></p>",
             "image-alt" => {
                 "<h1>Heading</h1><p>Paragraph</p><img src='image.png' alt='Authored description'>"
+            },
+            "list-wrapper" => "<h1>List</h1><ol><div><li>Wrapped</li></div></ol>",
+            "list-custom-counter" => {
+                "<h1>List</h1><ol style='counter-reset:example 4'><li>Counter</li></ol>"
+            },
+            "list-custom-marker" => {
+                "<h1>List</h1><style>li::marker{content:\"X\"}</style><ul><li>Custom marker</li></ul>"
             },
             "image-no-alt" => "<h1>Heading</h1><p>Paragraph</p><img src='image.png'>",
             _ => panic!("unknown author semantic fixture"),
@@ -6563,9 +6622,21 @@ document.fonts.ready.then(() => {
             std::io::Write::write_all(&mut file, bytes).unwrap();
             file.sync_all().unwrap();
         };
+        let input_copy = output.join(format!("{case}-input"));
+        fs::create_dir(&input_copy).unwrap();
+        for name in ["input.html", "Fixture.ttf", "image.png"] {
+            let bytes = fs::read(bundle.0.join(name)).unwrap();
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(input_copy.join(name))
+                .unwrap();
+            std::io::Write::write_all(&mut file, &bytes).unwrap();
+            file.sync_all().unwrap();
+        }
         write_new("authored.json", &serde_json::to_vec_pretty(&serde_json::json!({
             "case": case,
-            "font_fixture": if case == "multipage-paragraph" { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
+            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
             "font_source_sha256": content_address(&fs::read(bundle.0.join("Fixture.ttf")).unwrap()),
             "html_sha256": content_address(&fs::read(&input).unwrap()),
             "multipage_expected": if case == "multipage-paragraph" { Some(multipage_text.as_str()) } else { None },
@@ -6592,8 +6663,7 @@ document.fonts.ready.then(() => {
                 assert_eq!(semantics.language, "en");
                 assert_eq!(semantics.nodes.len(), 2);
                 let logical_text = |node: &pliego::semantics::SemanticNode| {
-                    node.content
-                        .iter()
+                    node.content()
                         .map(|reference| {
                             match &capture.capture.scene.pages[reference.page_index].operations
                                 [reference.operation_index]
@@ -6614,15 +6684,10 @@ document.fonts.ready.then(() => {
                     "First second third.".to_owned()
                 };
                 assert_eq!(logical_text(&semantics.nodes[1]), expected_paragraph);
-                write_new("semantics.json", &serde_json::to_vec_pretty(&serde_json::json!({
-                    "title": semantics.title, "language": semantics.language,
-                    "nodes": semantics.nodes.iter().map(|node| serde_json::json!({
-                        "id": node.id, "parent": node.parent, "role": format!("{:?}", node.role),
-                        "content": node.content.iter().map(|r| serde_json::json!({
-                            "page_index": r.page_index, "operation_index": r.operation_index
-                        })).collect::<Vec<_>>()
-                    })).collect::<Vec<_>>()
-                })).unwrap());
+                write_new(
+                    "semantics.json",
+                    &serde_json::to_vec_pretty(semantics).unwrap(),
+                );
                 assert_eq!(
                     semantics.nodes[0].role,
                     pliego::semantics::SemanticRole::Heading { level: 1 }
@@ -6632,18 +6697,16 @@ document.fonts.ready.then(() => {
                     pliego::semantics::SemanticRole::Paragraph
                 );
                 assert!(
-                    semantics.nodes[1].content.len() > 1,
+                    semantics.nodes[1].content().count() > 1,
                     "paragraph should fragment"
                 );
                 let heading_first = semantics.nodes[0]
-                    .content
-                    .iter()
+                    .content()
                     .map(|r| (r.page_index, r.operation_index))
                     .min()
                     .unwrap();
                 let paragraph_last = semantics.nodes[1]
-                    .content
-                    .iter()
+                    .content()
                     .map(|r| (r.page_index, r.operation_index))
                     .max()
                     .unwrap();
@@ -6655,8 +6718,7 @@ document.fonts.ready.then(() => {
                 } else {
                     assert!(capture.capture.scene.pages.len() > 1);
                     let pages = semantics.nodes[1]
-                        .content
-                        .iter()
+                        .content()
                         .map(|r| r.page_index)
                         .collect::<std::collections::BTreeSet<_>>();
                     assert!(
@@ -6671,6 +6733,58 @@ document.fonts.ready.then(() => {
                 assert!(tagged_only.starts_with(b"%PDF-2.0"));
                 write_new("tagged-only.pdf", &tagged_only);
                 write_new("bindings.txt", format!("{semantics:#?}").as_bytes());
+            },
+            "image-alt" | "decorative-image" | "nested-list" | "ordered-list" | "unowned-table"
+            | "table-associations" | "table-spans" | "table-multipage" | "all-roles" => {
+                use pliego::semantics::{SemanticArtifactKind, SemanticRole};
+                let semantics = capture
+                    .capture
+                    .document_semantics
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
+                write_new(
+                    "semantics.json",
+                    &serde_json::to_vec_pretty(semantics).unwrap(),
+                );
+                let text_for = |node: &pliego::semantics::SemanticNode| {
+                    node.content()
+                        .map(|r| {
+                            match &capture.capture.scene.pages[r.page_index].operations
+                                [r.operation_index]
+                            {
+                                Operation::Text { text, .. } => text.as_str(),
+                                _ => "",
+                            }
+                        })
+                        .collect::<String>()
+                };
+                match case.as_str() {
+                    "image-alt"=>assert!(semantics.nodes.iter().any(|node|matches!(&node.role,SemanticRole::Figure{alt} if alt=="Authored description"))),
+                    "decorative-image"=>{assert!(!semantics.nodes.iter().any(|node|matches!(node.role,SemanticRole::Figure{..})));assert!(semantics.artifacts.iter().any(|a|matches!(a.kind,SemanticArtifactKind::DecorativeImage)));},
+                    "nested-list"|"ordered-list"=>{
+                        let labels=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::ListLabel)).map(|node|text_for(node).trim().to_owned()).collect::<Vec<_>>();
+                        let expected=if case=="ordered-list" {vec!["1.".to_owned(),"2.".to_owned()]}else{vec!["\u{2022}".to_owned(),"\u{2022}".to_owned(),"\u{2022}".to_owned()]};
+                        assert_eq!(labels,expected,"must preserve real markers including hidden LI exclusion");
+                    },
+                    "table-spans"=>{assert!(semantics.nodes.iter().any(|node|matches!(node.role,SemanticRole::TableHeader{row_span:2,..})));assert!(semantics.nodes.iter().any(|node|matches!(node.role,SemanticRole::TableHeader{col_span:2,..})));},
+                    "table-multipage"=>{
+                        assert!(capture.capture.scene.pages.len()>1);
+                        assert!(semantics.artifacts.iter().any(|a|matches!(a.kind,SemanticArtifactKind::RepeatedTableHeader{..})),"layout repeats require source-bound artifacts");
+                        assert_eq!(semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::TableRow{..})).count(),101);
+                        let cells=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::TableData{..})).map(text_for).collect::<Vec<_>>();
+                        assert_eq!(cells,(0..100).map(|index|format!("Caf\u{e9} {index:03}")).collect::<Vec<_>>());
+                    },
+                    _=>{},
+                }
+                let pdf = semantic_pdf?;
+                assert!(pdf.starts_with(b"%PDF-2.0"));
+                write_new("ua2-candidate.pdf", &pdf);
+                write_new(
+                    "tagged-only.pdf",
+                    &capture.render_pdf_with_author_semantics()?,
+                );
             },
             _ => {
                 let error =
