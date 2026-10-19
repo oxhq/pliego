@@ -986,7 +986,7 @@ fn retained_author_semantics(
             result
                 .unsupported
                 .push("non-HTML author semantics is not implemented");
-            continue;
+            break;
         }
         let name = element.local_name().to_string();
         // Closed initial author vocabulary: unknown structure must not be
@@ -1014,7 +1014,7 @@ fn retained_author_semantics(
             result
                 .unsupported
                 .push("author structure outside headings and paragraphs is not implemented");
-            continue;
+            break;
         }
         let role = match name.as_str() {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
