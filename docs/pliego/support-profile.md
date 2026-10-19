@@ -51,6 +51,14 @@ multipage links retain one logical owner; nested links, internal destinations an
 unsupported label content fail closed. Text decoration remains outside the visual
 profile.
 
+Implicit column headers are admitted for one leading `thead` row of unit-width
+`th` cells and a regular grid of `td` cells without rowspans or explicit `headers`
+attributes. Column scope and the retained grid associate data cells across body
+groups, including a footer cell spanning multiple columns. Validated `colgroup`
+and `col` descriptors retain their layout purpose without adding logical content.
+Ambiguous header rows and conflicting column descriptors fail closed. Explicit
+header associations and bounded spans retain their existing supported boundary.
+
 The candidate requires official veraPDF 1.30.3 `ua2` machine validation for each
 profiled PDF before publishing success. Native fixtures and SDK evidence establish
 bounded capture, tagging, identity and review/download of the same retained PDF.

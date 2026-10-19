@@ -38,13 +38,22 @@ if (!hash_equals($originalHash, hash('sha256', $frozenPdf))) {
 }
 ```
 
-The admitted vocabulary is bounded: headings/paragraphs, figures with authored
+The admitted vocabulary is bounded: sections, headings/paragraphs, URI links, figures with authored
 alternative text, explicitly decorative images, lists and typed table/header
 associations. Unsupported authoring fails rather than being silently reclassified.
 The SDK verifies deterministic evidence and resource identities; official veraPDF
 1.30.3 checks machine-verifiable UA2 requirements on each admitted PDF. Human review
 and assistive-technology acceptance remain unverified; this capability does not
 establish arbitrary-document support or completion of the public release gates.
+
+The unreleased candidate also accepts
+`new RenderOptions(entrypoint: 'long-statement/document.html')` with either
+profile selection. The default is `document.html`. Stage the stylesheet as
+`long-statement/styles.css` and shared files under `assets/` to preserve relative
+URLs such as `../assets/DejaVuSans.ttf`. The entrypoint must be a portable relative
+input path; traversal, absolute paths and asset collisions are rejected. API 1
+rejects a nondefault entrypoint.
+
 ## API 2 rendering
 
 `DocumentEngine` probes the executable, selects the exact public API 2 tuple, stages a canonical

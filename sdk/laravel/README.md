@@ -319,10 +319,18 @@ counters. This is not general CSS or Chart.js support. Its
 keeps the admitted geometry and exclusions explicit.
 
 The candidate also accepts exact integer app-unit geometry through
-`->pageSize('67351x47622au')->pageMargins('2268,2268,5669,2268au')`.
+`->pageSize('67351x47622au')->margins('2268,2268,5669,2268au')`.
 The suffix applies to the whole tuple; unqualified values remain CSS pixels.
 It maps application page settings into the existing API 2 request and does not
 enable CSS `@page` as a second source of page authority.
+
+For existing nested asset layouts, the candidate accepts
+`->entrypoint('long-statement/document.html')`. Declare the stylesheet with
+`->asset('long-statement/styles.css', $stylesheet)` and shared files under
+`assets/` to preserve their original relative URLs. The default entrypoint remains
+`document.html`. Paths must be portable and relative to the input root; API 1
+rejects a nondefault entrypoint. Retained-result preview and download keep using
+the original generation.
 
 Blade is rendered first. The API 2 PHP client creates the private cwd-v1 job,
 copies only declared relative assets, records their hashes in the canonical input
