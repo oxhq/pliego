@@ -27,7 +27,7 @@ or proof of real-document coverage.
 ## Unified public 0.4 scope (2026-10-19)
 
 The intended public v0.4.0 release combines dependable business documents,
-the semantic document layer and one accessible profile, and the hardened operational
+the semantic document layer and PDF/UA-2:2024 on PDF 2.0, and the hardened operational
 support boundary. The former 0.4, 0.5 and 0.6 scopes remain three internal milestones
 below, with their original gates, issue IDs and evidence requirements intact. Historical
 0.5/0.6 labels identify those scopes; they no longer reserve separate public releases.
@@ -69,7 +69,7 @@ the upstream engine.
 | **0.3.0 — public API 2 base engine (released)** | Graduate the empty-contract executable foundation into one complete advertised profile-null tuple and make exact-tuple negotiation the preferred PHP/Laravel path. API 1 enters a documented deprecation period with a migration bridge. | Released with `--contract-probe`, canonical request/result transport, typed errors, artifact manifest, render identity, compatibility rules, goldens, package smoke tests, cross-platform conformance, deprecation behavior, and API 1 migration behavior. |
 | **0.3.x — API 2 maintenance (active; v0.3.3 recommended)** | Preserve the published base through backwards-compatible packaging, platform, documentation, and SDK fixes. | Compatible findings pass packaged and clean-consumer checks; new accepted capabilities follow the minor-release policy. |
 | **0.4.0 internal milestone A — dependable business documents (historical 0.4)** | Render, store, and retrieve representative invoices, long statements, and operational reports with supported links, paged tables, and bounded failures. | A frozen real-document corpus, reproducible application integration, comparison against the application's original PDF provider, actual API 2 failure tests, and four-platform packaged-consumer evidence pass. Independent adoption is not a release gate. |
-| **0.4.0 internal milestone B — semantic layer and accessible profile (historical 0.5)** | Make a canonical semantic `DocumentScene` the source of one precisely named tagged/accessible-PDF profile and its diagnostics. This is not a blanket claim of “PDF/UA support.” | OXH-339 selects the exact profile and validator versions; OXH-346 freezes its semantic/evidence contract; live capture, structure, pagination, tagged output, authoring diagnostics, validator results, and reader/assistive-technology evidence are independently reproducible from the advertised API 2 tuple. Independent adoption is not a release gate. |
+| **0.4.0 internal milestone B - semantic layer and accessible profile (historical 0.5)** | Make a canonical semantic `DocumentScene` the source of PDF/UA-2 and its diagnostics. This is not a blanket claim of implemented PDF/UA support. | OXH-339 freezes the selected PDF/UA-2 profile and validator versions; OXH-346 freezes its semantic/evidence contract; live capture, structure, pagination, tagged output, authoring diagnostics, validator results, and reader/assistive-technology evidence are independently reproducible from the advertised API 2 tuple. Independent adoption is not a release gate. |
 | **0.4.0 internal milestone C — operational support boundary (historical 0.6)** | Make Pliego deployable and maintainable without project-author involvement: documented limits, supply-chain evidence, support diagnostics, a bounded Servo-sync rehearsal and documented procedure, and correctness-first comparative reports. | The reviewed threat model, deployment/resource limits, signed and verifiable release assets, SBOM/notices/provenance, support bundle, security policy, a bounded upstream-sync report, packaged consumer, conformance matrix, and candidate-specific comparative reports are public and reproducible against exact tagged binaries. Independent adoption proceeds as a continuing commitment. |
 | **1.0.0 — stable supported contract** | Freeze only the runtime, protocol, semantic profile, SDK, compatibility, security-reporting, and maintenance commitments that real consumers and repeated releases have shown the project can preserve. | Every 1.0 gate below passes on immutable artifacts; API 2 and the semantic profile have representative reproducible consumer proof; installation and updates are routine; a bounded Servo-sync rehearsal has passed; and no known required contract change remains. An unmet gate keeps Pliego on 0.x. |
 
@@ -309,10 +309,15 @@ remain part of internal milestone C.
 Goal: make Pliego understand and retain document semantics, then generate one precisely
 named accessible-PDF profile from that canonical source.
 
+The project owner selected PDF/UA-2 (ISO 14289-2:2024), based on PDF 2.0,
+on 2026-10-19. This is the complete target for conforming documents, not a claim
+that tagging, profile negotiation or validation is already implemented. Vertical
+implementation checkpoints do not reduce this target to partial conformance.
+
 Done means:
 
-- [OXH-339](https://linear.app/oxhq/issue/OXH-339) and an accepted ADR name the exact
-  conformance target and pinned validator versions;
+- [OXH-339](https://linear.app/oxhq/issue/OXH-339) and an accepted ADR freeze the selected
+  PDF/UA-2 target, its supported authoring boundary and pinned validator versions;
 - [OXH-346](https://linear.app/oxhq/issue/OXH-346) freezes the independently versioned
   semantic and evidence contract;
 - a canonical semantic `DocumentScene` carries required structure, language,

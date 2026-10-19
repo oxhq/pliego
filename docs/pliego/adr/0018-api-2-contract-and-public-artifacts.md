@@ -249,6 +249,13 @@ classification, language/alternate-text policy, PDF/UA variant, validator, or ev
 decisions and goldens belong to OXH-339 through OXH-346. Contract freeze remains blocked until they
 land and independently review this boundary.
 
+The project owner's 2026-10-19 decision selects PDF/UA-2 (ISO 14289-2:2024),
+based on PDF 2.0, as the accessibility target of the unified 0.4 release.
+This resolves the variant choice above, not the remaining semantic/evidence schemas,
+validator versions or authoring policy. It does not advertise a runtime profile or
+change the meaning of the current null tuple; partial tagged output must not claim
+PDF/UA-2 conformance.
+
 Pre-R3.5 paint operations contain no role, label, structure identifier, or generic metadata map. The
 single top-level `semantic_layer` reference is the only scene extension point reserved here; R3.5
 owns the semantic document and its mapping back to paint operations.
