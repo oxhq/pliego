@@ -1763,6 +1763,8 @@ fn bind_author_semantics(
                 level: source.level,
             },
             "paragraph" => SemanticRole::Paragraph,
+            "strong" => SemanticRole::Strong,
+            "emphasis" => SemanticRole::Emphasis,
             "section" => SemanticRole::Section,
             "link" => SemanticRole::Link { target: source.target.clone().ok_or(SemanticError("link target is absent"))? },
             "figure" => SemanticRole::Figure {
@@ -4833,6 +4835,43 @@ mod tests {
             let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
             assert!(capture.document_semantics.unwrap().is_err(),"{mutation}");
         }
+    }
+
+    #[test]
+    fn author_semantics_nested_emphasis_keeps_exact_dom_owners_and_ordinary_scene() {
+        let mut layout=semantic_text_layout();
+        let prototype=layout["fragments"][0].clone();
+        let event=layout["paint_events"][0].clone();
+        let mut fragments=Vec::new();let mut events=Vec::new();
+        for (index,(tag,text)) in [(9,"C"),(8,"B"),(7,"A")].into_iter().enumerate() {
+            let mut fragment=prototype.clone();fragment["tag_id"]=serde_json::json!(tag);
+            fragment["paint_fragment_id"]=serde_json::json!(index);
+            fragment["text_run"]["text"]=serde_json::json!(text);
+            fragments.push(fragment);
+            let mut paint=event.clone();paint["sequence"]=serde_json::json!(index);
+            paint["fragment_id"]=serde_json::json!(index);paint["tag_id"]=serde_json::json!(tag);events.push(paint);
+        }
+        layout["fragments"]=serde_json::json!(fragments);layout["paint_events"]=serde_json::json!(events);
+        layout["author_semantics"]=serde_json::json!({
+            "version":2,"title":"Author title","language":"en","unsupported":[],
+            "nodes":[
+                {"id":0,"role":"paragraph","items":[{"kind":"source","tag_id":7,"source_kind":"text"},{"kind":"child","id":1},{"kind":"source","tag_id":9,"source_kind":"text"}]},
+                {"id":1,"parent":0,"role":"strong","items":[{"kind":"child","id":2}]},
+                {"id":2,"parent":1,"role":"emphasis","items":[{"kind":"source","tag_id":8,"source_kind":"text"}]}
+            ]
+        });
+        let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
+        let semantics=capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(semantics.nodes[1].role,SemanticRole::Strong);
+        assert_eq!(semantics.nodes[2].role,SemanticRole::Emphasis);
+        assert_eq!(semantics.nodes[0].items,vec![
+            crate::semantics::SemanticItem::Content(SemanticContentRef{page_index:0,operation_index:2}),
+            crate::semantics::SemanticItem::Child(1),
+            crate::semantics::SemanticItem::Content(SemanticContentRef{page_index:0,operation_index:0})]);
+        assert_eq!(semantics.nodes[2].content().collect::<Vec<_>>(),vec![SemanticContentRef{page_index:0,operation_index:1}]);
+        layout.as_object_mut().unwrap().remove("author_semantics");
+        let ordinary=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
+        assert_eq!(capture.scene.normalized_json().unwrap(),ordinary.scene.normalized_json().unwrap());
     }
 
     #[test]

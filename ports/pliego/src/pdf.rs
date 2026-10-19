@@ -755,6 +755,8 @@ fn semantic_tag_group(node: &crate::semantics::SemanticNode) -> Result<TagGroup,
             std::num::NonZeroU16::new(u16::from(*level))
                 .ok_or_else(|| PdfError::InvalidSemantics("zero heading level".into()))?, None)),
         SemanticRole::Paragraph => TagGroup::new(StructureTag::P),
+        SemanticRole::Strong => TagGroup::new(StructureTag::Strong),
+        SemanticRole::Emphasis => TagGroup::new(StructureTag::Em),
         SemanticRole::Figure { alt } => TagGroup::new(StructureTag::Figure(Some(alt.clone()))),
         SemanticRole::List { numbering } => TagGroup::new(StructureTag::L(match numbering {
             SemanticListNumbering::None => ListNumbering::None,
@@ -1191,6 +1193,70 @@ mod semantic_pdf20_tests {
         assert!(compact(children).contains(">>1]"), "Link owns the painted A MCID after its OBJR");
         assert_eq!(ordinary, render_document_pdf(&scene, font, |_| None).unwrap());
         assert!(!String::from_utf8_lossy(&ordinary).contains("/StructParent"));
+    }
+
+    #[test]
+    fn ua2_strong_emphasis_mixed_nested_order_and_links_are_real_pdf20_tags() {
+        let mut operations=(b'A'..=b'M').rev().map(|letter| {
+            let mut operation=text_operation(&char::from(letter).to_string(),u32::from(letter-b'A')+36);
+            if let Operation::Text { glyphs,.. }=&mut operation { glyphs[0].x=8.0+f64::from(letter-b'A')*12.0; }
+            operation
+        }).collect::<Vec<_>>();
+        operations.extend([link_operation(12.),link_operation(36.)]);
+        for (index,x) in [(13,56.0),(14,116.0)] {
+            if let Operation::Link { bounds,.. }=&mut operations[index] { bounds.x=x; }
+        }
+        let scene=DocumentScene::new(Page { size:Size { width:200.,height:100. },operations });
+        let c=|letter:u8| content(0,usize::from(b'M'-letter));
+        let semantics=DocumentSemantics { title:"Authored strong and emphasis".into(),language:"en-US".into(),artifacts:vec![],nodes:vec![
+            node(0,None,SemanticRole::Section,vec![SemanticItem::Child(1)]),
+            node(1,Some(0),SemanticRole::Paragraph,vec![c(b'A'),SemanticItem::Child(2),c(b'I'),SemanticItem::Child(6),c(b'M')]),
+            node(2,Some(1),SemanticRole::Strong,vec![c(b'B'),SemanticItem::Child(3),c(b'H')]),
+            node(3,Some(2),SemanticRole::Emphasis,vec![c(b'C'),SemanticItem::Child(4),c(b'G')]),
+            node(4,Some(3),SemanticRole::Strong,vec![c(b'D'),SemanticItem::Child(5),c(b'F')]),
+            node(5,Some(4),SemanticRole::Link { target:"https://example.test/report".into() },vec![c(b'E'),annotation(0,13)]),
+            node(6,Some(1),SemanticRole::Link { target:"https://example.test/report".into() },vec![c(b'J'),SemanticItem::Child(7),c(b'L'),annotation(0,14)]),
+            node(7,Some(6),SemanticRole::Emphasis,vec![c(b'K')]),
+        ] };
+        assert_eq!(semantics.link_label(&scene,5).unwrap(),"E");
+        assert_eq!(semantics.link_label(&scene,6).unwrap(),"JKL");
+        let ordinary=render_document_pdf(&scene,font,|_|None).unwrap();
+        let bytes=render_document_pdf_ua2_with_semantics(&scene,font,|_|None,&semantics).unwrap();
+        output_extended_fixture("strong-emphasis-mixed.pdf",&bytes);
+        let pdf=String::from_utf8_lossy(&bytes);
+        let objects=pdf.split("endobj").collect::<Vec<_>>();
+        let find=|role:&str,first:&str| *objects.iter().find(|object| has_name(object,"S",role)
+            && value_after_key(object,"K").is_some_and(|value| value.starts_with(first))).unwrap();
+        let paragraph=element(&pdf,"P");
+        let outer_strong=find("Strong","[11"); let inner_strong=find("Strong","[9");
+        let outer_em=find("Em","[10"); let inner_em=find("Em","[2]");
+        let first_link=find("Link","[8"); let second_link=find("Link","[3");
+        for (role,count) in [("Strong",2),("Em",2),("Link",2)] {
+            assert_eq!(objects.iter().filter(|object|has_name(object,"S",role)).count(),count);
+        }
+        let namespace=*objects.iter().find(|object|has_name(object,"Type","Namespace")&&object.contains("http://iso.org/pdf2/ssn")).unwrap();
+        for object in [outer_strong,inner_strong,outer_em,inner_em] {
+            assert!(compact(value_after_key(object,"NS").unwrap()).starts_with(&compact(&reference(namespace))));
+        }
+        for (object,expected) in [
+            (outer_strong,format!("[11{}5]",compact(&reference(outer_em)))),
+            (outer_em,format!("[10{}6]",compact(&reference(inner_strong)))),
+            (inner_strong,format!("[9{}7]",compact(&reference(first_link)))),
+            (paragraph,format!("[12{}4{}0]",compact(&reference(outer_strong)),compact(&reference(second_link)))),
+        ] { assert!(compact(value_after_key(object,"K").unwrap()).starts_with(&expected)); }
+        let owners=[paragraph,second_link,inner_em,second_link,paragraph,outer_strong,outer_em,
+            inner_strong,first_link,inner_strong,outer_em,outer_strong,paragraph];
+        let page=*objects.iter().find(|object|has_name(object,"Type","Page")).unwrap();
+        let page_key=integer_after_key(page,"StructParents");
+        assert_eq!(parent_tree_refs(&pdf,page_key),owners.into_iter().map(reference).collect::<Vec<_>>());
+        let annotations=objects.iter().filter(|object|has_name(object,"Subtype","Link")).collect::<Vec<_>>();
+        for (label,owner) in [("E",first_link),("JKL",second_link)] {
+            let annotation=annotations.iter().find(|object|value_after_key(object,"Contents").is_some_and(|value|value.starts_with(&format!("({label})")))).unwrap();
+            assert_eq!(parent_tree_direct_ref(&pdf,integer_after_key(annotation,"StructParent")),reference(owner));
+        }
+        assert_eq!(ordinary,render_document_pdf(&scene,font,|_|None).unwrap());
+        assert!(ordinary.starts_with(b"%PDF-1.7"));
+        assert!(!String::from_utf8_lossy(&ordinary).contains("/StructTreeRoot"));
     }
 
     #[test]

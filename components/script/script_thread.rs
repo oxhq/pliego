@@ -1173,6 +1173,8 @@ fn retained_author_semantics(
             | "span" => continue,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
             "p" => "paragraph",
+            "strong" => "strong",
+            "em" => "emphasis",
             "section" => "section",
             "a" => "link",
             "img" => "figure",

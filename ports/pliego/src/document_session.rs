@@ -6465,6 +6465,14 @@ document.fonts.ready.then(() => {
             "unowned-table",
             "nested-list",
             "inline-emphasis",
+            "inline-emphasis-nested",
+            "inline-emphasis-links",
+            "inline-emphasis-multipage",
+            "emphasis-role",
+            "emphasis-language",
+            "emphasis-aria",
+            "emphasis-root",
+            "emphasis-section",
             "inline-code",
             "inline-quote",
             "image-alt",
@@ -6524,6 +6532,9 @@ document.fonts.ready.then(() => {
         if matches!(
             case.as_str(),
             "multipage-paragraph"
+                | "inline-emphasis-nested"
+                | "inline-emphasis-links"
+                | "inline-emphasis-multipage"
                 | "section-links"
                 | "link-cross-page"
                 | "href-less-anchor"
@@ -6563,6 +6574,13 @@ document.fonts.ready.then(() => {
         let all_roles = "<h1>Business report</h1><p>Café report.</p><img src='image.png' alt='Authored fixture diagram'><img src='image.png' alt=''><ul><li>Alpha</li><li>Beta</li></ul><ol><li>First</li><li>Second</li></ol><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody><tr><th id='r0' scope='row' headers='item'>Row000</th><td headers='value r0'>Café 000</td></tr></tbody></table>";
         let cross_page_label=(0..100).map(|index|format!("LinkWord{index:03}")).collect::<Vec<_>>().join(" ");
         let cross_page_body=format!("<h1>Cross page</h1><p><a href='https://example.test/cross-page'>{cross_page_label}</a></p>");
+        let emphasis_leading = (0..45)
+            .map(|index| format!("Lead{index:03} caf\u{e9} first second third."))
+            .collect::<Vec<_>>().join(" ");
+        let emphasis_trailing = (0..45)
+            .map(|index| format!("Tail{index:03} caf\u{e9} fourth fifth sixth."))
+            .collect::<Vec<_>>().join(" ");
+        let emphasis_multipage = format!("<h1>Paginated emphasis</h1><p>Begin <strong>{emphasis_leading} <em>MiddleSentinel</em> {emphasis_trailing}</strong> End.</p>");
         let body = match case.as_str() {
             "table-auto-mixed-header" => "<h1>Ambiguous</h1><table><thead><tr><th>A</th><td>B</td></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
             "table-auto-empty-headers" => "<h1>Explicit empty headers</h1><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td headers=''>C</td><td>D</td></tr></tbody></table>",
@@ -6606,6 +6624,14 @@ document.fonts.ready.then(() => {
                 "<h1>Heading</h1><ul><li><p>First item</p><ul style='list-style-type:disc'><li>Nested item</li></ul></li><li><p>Second item</p></li></ul>"
             },
             "inline-emphasis" => "<h1>Heading</h1><p><strong>Paragraph</strong></p>",
+            "inline-emphasis-nested" => "<h1>Nested</h1><p>Start <strong>Bold<span>Span</span><em>Italic</em>Tail</strong> Between <em>Soft<strong>Heavy</strong>End</em> Finish.</p>",
+            "inline-emphasis-links" => "<h1>Linked emphasis</h1><p><a href='https://example.test/emphasis'>Style<strong>Split<em>Word</em></strong></a> <strong>Bold<a href='mailto:emphasis@example.test'>Mail<em>Now</em></a>End</strong> <em>Italic<a href='https://example.test/inside'>Inner<strong>Link</strong></a>End</em></p>",
+            "inline-emphasis-multipage" => emphasis_multipage.as_str(),
+            "emphasis-role" => "<h1>Heading</h1><p><strong role='note'>Role override</strong></p>",
+            "emphasis-language" => "<h1>Heading</h1><p><strong>Outer <em lang='fr'>Language override</em></strong></p>",
+            "emphasis-aria" => "<h1>Heading</h1><p><em aria-label='Different'>Authored emphasis</em></p>",
+            "emphasis-root" => "<strong>Orphan emphasis</strong>",
+            "emphasis-section" => "<section><strong>Direct section emphasis</strong></section>",
             "inline-code" => "<h1>Heading</h1><p>Use <code>x()</code></p>",
             "inline-quote" => "<h1>Heading</h1><p><q>Quotation</q></p>",
             "image-alt" => {
@@ -6649,6 +6675,9 @@ document.fonts.ready.then(() => {
             DocumentSession::new_controlled(&input,RenderEnvironment::default(),paper,ResourcePolicyConfig::default(),false,readiness,DeterministicRuntimePolicy::default())?
         };
         let capture = controlled.prepare_capture_candidate()?.capture()?;
+        let emphasis_case = matches!(case.as_str(), "inline-emphasis" | "inline-emphasis-nested"
+            | "inline-emphasis-links" | "inline-emphasis-multipage");
+        let scene_before_semantics = emphasis_case.then(|| capture.capture.scene.normalized_json().unwrap());
         let rejects_visual_target = matches!(case.as_str(), "link-empty-href" | "link-fragment");
         let ordinary_result = capture.render_pdf();
         let ordinary_rejection = if rejects_visual_target {
@@ -6689,7 +6718,7 @@ document.fonts.ready.then(() => {
             "business_source": business,
             "business_source_unmodified": business.is_some(),
             "source_path": input,
-            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"section-links"|"link-cross-page"|"href-less-anchor"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
+            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"inline-emphasis-nested"|"inline-emphasis-links"|"inline-emphasis-multipage"|"section-links"|"link-cross-page"|"href-less-anchor"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
             "font_source_sha256": content_address(&fs::read(bundle.0.join("Fixture.ttf")).unwrap()),
             "html_sha256": content_address(&fs::read(&input).unwrap()),
             "multipage_expected": if case == "multipage-paragraph" { Some(multipage_text.as_str()) } else { None },
@@ -6721,7 +6750,128 @@ document.fonts.ready.then(() => {
             "scene.json",
             &capture.capture.scene.normalized_json().unwrap(),
         );
+        if let Some(before) = &scene_before_semantics {
+            write_new("scene-before.json", before);
+        }
         match case.as_str() {
+            "inline-emphasis" | "inline-emphasis-nested" | "inline-emphasis-links" | "inline-emphasis-multipage" => {
+                use pliego::semantics::{DocumentSemantics, SemanticItem, SemanticRole};
+                fn logical_text(semantics: &DocumentSemantics, scene: &pliego::DocumentScene, id: u32) -> String {
+                    semantics.nodes[id as usize].items.iter().map(|item| match item {
+                        SemanticItem::Content(reference) => match &scene.pages[reference.page_index].operations[reference.operation_index] {
+                            Operation::Text { text, .. } => text.clone(),
+                            _ => panic!("emphasis fixture content must retain actual text"),
+                        },
+                        SemanticItem::Child(child) => logical_text(semantics, scene, *child),
+                        SemanticItem::Annotation(_) => String::new(),
+                    }).collect()
+                }
+                fn push_text(items: &mut Vec<serde_json::Value>, pending: &mut String) {
+                    let text = pending.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !text.is_empty() { items.push(serde_json::json!(text)); }
+                    pending.clear();
+                }
+                let semantics = capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
+                semantics.validate(&capture.capture.scene).unwrap();
+                assert_eq!(semantics.title, "Author semantic checkpoint");
+                assert_eq!(semantics.language, "en");
+                assert!(semantics.artifacts.is_empty(), "emphasis fixtures have no authored decorative content");
+                let actual_nodes = semantics.nodes.iter().map(|node| {
+                    let mut items = Vec::new();
+                    let mut pending = String::new();
+                    for item in &node.items {
+                        match item {
+                            SemanticItem::Content(reference) => match &capture.capture.scene.pages[reference.page_index].operations[reference.operation_index] {
+                                Operation::Text { text, .. } => pending.push_str(text),
+                                _ => panic!("emphasis fixture must not infer non-text content"),
+                            },
+                            SemanticItem::Child(child) => {
+                                push_text(&mut items, &mut pending);
+                                items.push(serde_json::json!({"child": child}));
+                            },
+                            SemanticItem::Annotation(_) => {},
+                        }
+                    }
+                    push_text(&mut items, &mut pending);
+                    serde_json::json!({"id": node.id, "parent": node.parent, "role": node.role, "items": items})
+                }).collect::<Vec<_>>();
+                let expected_node = |id: u32, parent: Option<u32>, role: SemanticRole, items: Vec<serde_json::Value>| {
+                    serde_json::json!({"id": id, "parent": parent, "role": role, "items": items})
+                };
+                let child = |id: u32| serde_json::json!({"child": id});
+                let text = |value: &str| serde_json::json!(value);
+                let (expected_nodes, expected_paragraph) = match case.as_str() {
+                    "inline-emphasis" => (vec![
+                        expected_node(0, None, SemanticRole::Heading { level: 1 }, vec![text("Heading")]),
+                        expected_node(1, None, SemanticRole::Paragraph, vec![child(2)]),
+                        expected_node(2, Some(1), SemanticRole::Strong, vec![text("Paragraph")]),
+                    ], "Paragraph".to_owned()),
+                    "inline-emphasis-nested" => (vec![
+                        expected_node(0, None, SemanticRole::Heading { level: 1 }, vec![text("Nested")]),
+                        expected_node(1, None, SemanticRole::Paragraph, vec![text("Start"), child(2), text("Between"), child(4), text("Finish.")]),
+                        expected_node(2, Some(1), SemanticRole::Strong, vec![text("BoldSpan"), child(3), text("Tail")]),
+                        expected_node(3, Some(2), SemanticRole::Emphasis, vec![text("Italic")]),
+                        expected_node(4, Some(1), SemanticRole::Emphasis, vec![text("Soft"), child(5), text("End")]),
+                        expected_node(5, Some(4), SemanticRole::Strong, vec![text("Heavy")]),
+                    ], "Start BoldSpanItalicTail Between SoftHeavyEnd Finish.".to_owned()),
+                    "inline-emphasis-links" => (vec![
+                        expected_node(0, None, SemanticRole::Heading { level: 1 }, vec![text("Linked emphasis")]),
+                        expected_node(1, None, SemanticRole::Paragraph, vec![child(2), child(5), child(8)]),
+                        expected_node(2, Some(1), SemanticRole::Link { target: "https://example.test/emphasis".into() }, vec![text("Style"), child(3)]),
+                        expected_node(3, Some(2), SemanticRole::Strong, vec![text("Split"), child(4)]),
+                        expected_node(4, Some(3), SemanticRole::Emphasis, vec![text("Word")]),
+                        expected_node(5, Some(1), SemanticRole::Strong, vec![text("Bold"), child(6), text("End")]),
+                        expected_node(6, Some(5), SemanticRole::Link { target: "mailto:emphasis@example.test".into() }, vec![text("Mail"), child(7)]),
+                        expected_node(7, Some(6), SemanticRole::Emphasis, vec![text("Now")]),
+                        expected_node(8, Some(1), SemanticRole::Emphasis, vec![text("Italic"), child(9), text("End")]),
+                        expected_node(9, Some(8), SemanticRole::Link { target: "https://example.test/inside".into() }, vec![text("Inner"), child(10)]),
+                        expected_node(10, Some(9), SemanticRole::Strong, vec![text("Link")]),
+                    ], "StyleSplitWord BoldMailNowEnd ItalicInnerLinkEnd".to_owned()),
+                    "inline-emphasis-multipage" => (vec![
+                        expected_node(0, None, SemanticRole::Heading { level: 1 }, vec![text("Paginated emphasis")]),
+                        expected_node(1, None, SemanticRole::Paragraph, vec![text("Begin"), child(2), text("End.")]),
+                        expected_node(2, Some(1), SemanticRole::Strong, vec![text(&emphasis_leading), child(3), text(&emphasis_trailing)]),
+                        expected_node(3, Some(2), SemanticRole::Emphasis, vec![text("MiddleSentinel")]),
+                    ], format!("Begin {emphasis_leading} MiddleSentinel {emphasis_trailing} End.")),
+                    _ => unreachable!(),
+                };
+                assert_eq!(actual_nodes, expected_nodes, "complete DOM node graph and interleaved direct/child text must remain exact");
+                assert_eq!(logical_text(semantics, &capture.capture.scene, 1).split_whitespace().collect::<Vec<_>>().join(" "), expected_paragraph,
+                    "recursive logical text must preserve every authored sentinel across styling, lines and pages");
+                if case == "inline-emphasis-multipage" {
+                    assert!(capture.capture.scene.pages.len() > 1);
+                    let pages = semantics.nodes[2].content().map(|reference| reference.page_index).collect::<std::collections::BTreeSet<_>>();
+                    assert!(pages.len() > 1, "one authored Strong must retain text fragments on multiple pages");
+                } else { assert_eq!(capture.capture.scene.pages.len(), 1); }
+                let mut owned_annotations = std::collections::HashSet::new();
+                let links = semantics.nodes.iter().filter(|node| matches!(node.role, SemanticRole::Link { .. })).collect::<Vec<_>>();
+                let expected_labels = if case == "inline-emphasis-links" { vec!["StyleSplitWord", "MailNow", "InnerLink"] } else { vec![] };
+                assert_eq!(links.len(), expected_labels.len());
+                for (node, label) in links.iter().zip(expected_labels) {
+                    assert_eq!(semantics.link_label(&capture.capture.scene, node.id).unwrap(), label,
+                        "style-only child boundaries must not invent spaces in accessible link names");
+                    let mut seen_annotation = false;
+                    let mut count = 0;
+                    for item in &node.items {
+                        if let SemanticItem::Annotation(reference) = item {
+                            seen_annotation = true; count += 1;
+                            assert!(owned_annotations.insert((reference.page_index, reference.operation_index)));
+                            assert!(matches!((&node.role, &capture.capture.scene.pages[reference.page_index].operations[reference.operation_index]),
+                                (SemanticRole::Link { target }, Operation::Link { target: actual, .. }) if target == actual));
+                        } else { assert!(!seen_annotation, "annotation refs must follow logical child/text content"); }
+                    }
+                    assert!(count > 0);
+                }
+                assert_eq!(owned_annotations.len(), capture.capture.scene.pages.iter().flat_map(|page| &page.operations)
+                    .filter(|operation| matches!(operation, Operation::Link { .. })).count());
+                write_new("emphasis-expectations.json", &serde_json::to_vec_pretty(&serde_json::json!({
+                    "nodes": expected_nodes, "paragraph": expected_paragraph,
+                    "scene_before_sha256": content_address(scene_before_semantics.as_ref().unwrap()),
+                })).unwrap());
+                write_new("semantics.json", &serde_json::to_vec_pretty(semantics).unwrap());
+                write_new("ua2-candidate.pdf", &semantic_pdf?);
+                write_new("tagged-only.pdf", &capture.render_pdf_with_author_semantics()?);
+            },
             "business-statement" => {
                 use pliego::semantics::{SemanticArtifactKind, SemanticItem, SemanticRole, SemanticTableScope};
                 let semantics=capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
@@ -6974,6 +7124,9 @@ document.fonts.ready.then(() => {
                 assert_eq!(error.code, "DOCUMENT_SEMANTICS_UNSUPPORTED");
                 write_new("rejection.txt", format!("{}", error.message).as_bytes());
             },
+        }
+        if let Some(before) = scene_before_semantics {
+            assert_eq!(before, capture.capture.scene.normalized_json().unwrap(), "tagged export must not mutate the retained ordinary scene");
         }
         if let Some(pdf) = ordinary {
             assert_eq!(pdf, capture.render_pdf()?, "tagged attempt must not mutate retained ordinary capture");

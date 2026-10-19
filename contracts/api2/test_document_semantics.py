@@ -84,6 +84,37 @@ def main() -> None:
     }]
     check(old_paragraph, True, "existing paragraph wire shape")
 
+    nested_emphasis = copy.deepcopy(old_paragraph)
+    nested_emphasis["document"]["nodes"][0]["items"] = [
+        {"type": "content", "value": {"page_index": 0, "operation_index": 0}},
+        {"type": "child", "value": 1},
+        {"type": "content", "value": {"page_index": 0, "operation_index": 3}},
+    ]
+    nested_emphasis["document"]["nodes"].extend([
+        {"id": 1, "parent": 0, "role": {"type": "strong"},
+         "items": [{"type": "content", "value": {"page_index": 0, "operation_index": 1}},
+                   {"type": "child", "value": 2}]},
+        {"id": 2, "parent": 1, "role": {"type": "emphasis"},
+         "items": [{"type": "content", "value": {"page_index": 0, "operation_index": 2}}]},
+    ])
+    check(nested_emphasis, True, "nested Strong/Emphasis mixed ordered items")
+    for role in ["strong", "emphasis"]:
+        accepted_role = copy.deepcopy(old_paragraph)
+        accepted_role["document"]["nodes"][0]["role"] = {"type": role}
+        # Wire shape only: native validation rejects this orphan inline role.
+        check(accepted_role, True, f"{role} closed wire shape")
+        for malformed in [{"type": role, "label": "invented"},
+                          {"type": role, "level": 1},
+                          {"type": role, "target": "https://example.test/"}]:
+            invalid = copy.deepcopy(nested_emphasis)
+            invalid["document"]["nodes"][1]["role"] = malformed
+            check(invalid, False, f"{role} rejects unknown role fields")
+    for malformed in [{"type": "em"}, {"type": "Strong"}, {"type": "strong_emphasis"},
+                      {"type": 1}, {}, {"type": "emphasis", "value": {}}]:
+        invalid = copy.deepcopy(nested_emphasis)
+        invalid["document"]["nodes"][1]["role"] = malformed
+        check(invalid, False, "malformed or unimplemented inline role")
+
     for target in ["", "javascript:alert(1)", "/relative", "https://example.test/café",
                    "https://example.test/a b", "https://example.test/a\n", "https://" + "x" * 8192]:
         check(fixture(target), False, "invalid target shape")

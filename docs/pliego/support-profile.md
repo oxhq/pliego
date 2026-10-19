@@ -51,6 +51,13 @@ multipage links retain one logical owner; nested links, internal destinations an
 unsupported label content fail closed. Text decoration remains outside the visual
 profile.
 
+Authored `strong` and `em` elements retain PDF `Strong` and `Em` semantics inside
+supported text containers. Nested emphasis preserves the logical order of parent
+text and child content, including wrapped or paged text and supported URI links.
+CSS weight/style alone does not create these roles; `b` and `i` remain outside
+this semantic profile. Emphasis at the document root or directly inside a section,
+block content inside emphasis, and unsupported role/language overrides fail closed.
+
 Implicit column headers are admitted for one leading `thead` row of unit-width
 `th` cells and a regular grid of `td` cells without rowspans or explicit `headers`
 attributes. Column scope and the retained grid associate data cells across body

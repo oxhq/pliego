@@ -46,6 +46,8 @@ pub enum SemanticRole {
         level: u8,
     },
     Paragraph,
+    Strong,
+    Emphasis,
     Figure {
         alt: String,
     },
@@ -244,6 +246,16 @@ impl DocumentSemantics {
                             );
                             continue;
                         },
+                        SemanticRole::Strong | SemanticRole::Emphasis => {
+                            pending.extend(
+                                child
+                                    .items
+                                    .iter()
+                                    .rev()
+                                    .map(|item| (Some(*item), depth + 1)),
+                            );
+                            continue;
+                        },
                         _ => return Err(SemanticError("unsupported Link label child role")),
                     }
                 },
@@ -302,6 +314,7 @@ impl DocumentSemantics {
         let mut children = HashSet::new();
         let mut table_for = HashMap::new();
         let mut depths = Vec::with_capacity(self.nodes.len());
+        let mut emphasis_context = Vec::with_capacity(self.nodes.len());
         let mut annotation_description_bytes = 0usize;
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id as usize != index {
@@ -315,6 +328,24 @@ impl DocumentSemantics {
                 return Err(SemanticError("semantic depth budget"));
             }
             depths.push(depth);
+            let ancestor_emphasis = node.parent.is_some_and(|id| emphasis_context[id as usize]);
+            if ancestor_emphasis
+                && !matches!(
+                    node.role,
+                    SemanticRole::Strong
+                        | SemanticRole::Emphasis
+                        | SemanticRole::Link { .. }
+                        | SemanticRole::Figure { .. }
+                )
+            {
+                return Err(SemanticError(
+                    "block content inside emphasis is not supported",
+                ));
+            }
+            emphasis_context.push(
+                ancestor_emphasis
+                    || matches!(node.role, SemanticRole::Strong | SemanticRole::Emphasis),
+            );
             if let SemanticRole::Heading { level } = &node.role {
                 if !(1..=6).contains(level) {
                     return Err(SemanticError("unsupported heading level"));
@@ -392,6 +423,8 @@ impl DocumentSemantics {
                             },
                             SemanticRole::Heading { .. }
                             | SemanticRole::Paragraph
+                            | SemanticRole::Strong
+                            | SemanticRole::Emphasis
                             | SemanticRole::Link { .. }
                             | SemanticRole::ListLabel
                             | SemanticRole::ListBody
@@ -427,6 +460,8 @@ impl DocumentSemantics {
                 && matches!(
                     node.role,
                     SemanticRole::ListItem
+                        | SemanticRole::Strong
+                        | SemanticRole::Emphasis
                         | SemanticRole::ListLabel
                         | SemanticRole::ListBody
                         | SemanticRole::TableRow { .. }
@@ -492,6 +527,28 @@ impl DocumentSemantics {
         }
         if expected != self.nodes.len() {
             return Err(SemanticError("semantic graph is disconnected"));
+        }
+        // A nonempty wrapper can still contain only empty wrappers or white
+        // space. Compute visible descendant content once in reverse preorder,
+        // rather than repeatedly walking an arbitrarily nested inline tree.
+        let mut visible = vec![false; self.nodes.len()];
+        for node in self.nodes.iter().rev() {
+            let mut has_content =
+                matches!(&node.role,SemanticRole::Figure { alt } if !alt.trim().is_empty());
+            for item in &node.items {
+                has_content |= match item {
+                    SemanticItem::Child(id) => visible[*id as usize],
+                    SemanticItem::Content(reference) => matches!(operation_at(scene,*reference)?,
+                        Operation::Text { text,.. } if text.chars().any(|character| !character.is_whitespace())),
+                    SemanticItem::Annotation(_) => false,
+                };
+            }
+            if matches!(node.role, SemanticRole::Strong | SemanticRole::Emphasis) && !has_content {
+                return Err(SemanticError(
+                    "Strong and Emphasis require visible inline content",
+                ));
+            }
+            visible[node.id as usize] = has_content;
         }
         for node in &self.nodes {
             if matches!(node.role, SemanticRole::Table) {
@@ -767,12 +824,22 @@ fn allowed_child(parent: &SemanticRole, child: &SemanticRole) -> bool {
         ),
         SemanticRole::Link { .. } => matches!(
             child,
-            SemanticRole::Figure { .. } | SemanticRole::Heading { .. } | SemanticRole::Paragraph
+            SemanticRole::Figure { .. }
+                | SemanticRole::Heading { .. }
+                | SemanticRole::Paragraph
+                | SemanticRole::Strong
+                | SemanticRole::Emphasis
         ),
-        SemanticRole::Heading { .. } | SemanticRole::Paragraph => {
+        SemanticRole::Heading { .. }
+        | SemanticRole::Paragraph
+        | SemanticRole::Strong
+        | SemanticRole::Emphasis => {
             matches!(
                 child,
-                SemanticRole::Figure { .. } | SemanticRole::Link { .. }
+                SemanticRole::Figure { .. }
+                    | SemanticRole::Link { .. }
+                    | SemanticRole::Strong
+                    | SemanticRole::Emphasis
             )
         },
         SemanticRole::Figure { .. } | SemanticRole::ListLabel => false,
@@ -1098,6 +1165,224 @@ mod tests {
             }))
             .is_err()
         );
+    }
+    #[test]
+    fn mixed_nested_strong_emphasis_preserves_logical_text_order() {
+        let s = scene((0..5).map(|_| text()).collect());
+        let mut d = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Paragraph,
+                vec![content(4), SemanticItem::Child(1), content(0)],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Strong,
+                vec![content(3), SemanticItem::Child(2), content(1)],
+            ),
+            node(2, Some(1), SemanticRole::Emphasis, vec![content(2)]),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(
+            d.nodes[0].items,
+            vec![content(4), SemanticItem::Child(1), content(0)]
+        );
+        assert_eq!(
+            d.nodes[1].items,
+            vec![content(3), SemanticItem::Child(2), content(1)]
+        );
+        d.nodes[1].role = SemanticRole::Emphasis;
+        d.nodes[2].role = SemanticRole::Strong;
+        assert!(
+            d.validate(&s).is_ok(),
+            "nesting both inline directions is valid"
+        );
+        assert_eq!(
+            serde_json::to_value(SemanticRole::Strong).unwrap(),
+            serde_json::json!({"type":"strong"})
+        );
+        assert_eq!(
+            serde_json::to_value(SemanticRole::Emphasis).unwrap(),
+            serde_json::json!({"type":"emphasis"})
+        );
+    }
+    #[test]
+    fn emphasis_link_labels_preserve_split_words_and_link_ownership() {
+        let mut operations = ["Hel", "l", "o", " world"]
+            .into_iter()
+            .map(|value| {
+                let mut operation = text();
+                if let Operation::Text { text, .. } = &mut operation {
+                    *text = value.into();
+                }
+                operation
+            })
+            .collect::<Vec<_>>();
+        operations.push(link_operation("https://example.test/details"));
+        let s = scene(operations);
+        let d = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Link {
+                    target: "https://example.test/details".into(),
+                },
+                vec![
+                    content(0),
+                    SemanticItem::Child(1),
+                    content(3),
+                    annotation(4),
+                ],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Strong,
+                vec![content(1), SemanticItem::Child(2)],
+            ),
+            node(2, Some(1), SemanticRole::Emphasis, vec![content(2)]),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "Hello world");
+        let nested_outside_link = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Paragraph,
+                vec![SemanticItem::Child(1)],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Strong,
+                vec![content(0), SemanticItem::Child(2)],
+            ),
+            node(
+                2,
+                Some(1),
+                SemanticRole::Emphasis,
+                vec![content(1), SemanticItem::Child(3)],
+            ),
+            node(
+                3,
+                Some(2),
+                SemanticRole::Link {
+                    target: "https://example.test/details".into(),
+                },
+                vec![content(2), content(3), annotation(4)],
+            ),
+        ]);
+        assert!(
+            nested_outside_link.validate(&s).is_ok(),
+            "inline emphasis can contain a Link"
+        );
+        let mut nested = d.clone();
+        nested.nodes[2].role = SemanticRole::Link {
+            target: "https://example.test/details".into(),
+        };
+        nested.nodes[2].items.push(annotation(4));
+        assert!(
+            nested.validate(&s).is_err(),
+            "emphasis cannot hide a nested Link"
+        );
+    }
+    #[test]
+    fn emphasis_requires_inline_parent_children_and_visible_content() {
+        let s = scene(vec![text()]);
+        let mut d = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Paragraph,
+                vec![SemanticItem::Child(1)],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Strong,
+                vec![SemanticItem::Child(2)],
+            ),
+            node(2, Some(1), SemanticRole::Emphasis, vec![content(0)]),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        d.nodes[0].role = SemanticRole::Section;
+        assert!(
+            d.validate(&s).is_err(),
+            "Section cannot own inline emphasis directly"
+        );
+        d.nodes[0].role = SemanticRole::Paragraph;
+        d.nodes[2].role = SemanticRole::Paragraph;
+        assert!(
+            d.validate(&s).is_err(),
+            "inline emphasis cannot contain a block paragraph"
+        );
+        let orphan = document(vec![node(0, None, SemanticRole::Strong, vec![content(0)])]);
+        assert!(
+            orphan.validate(&s).is_err(),
+            "no synthesized paragraph for orphan inline roles"
+        );
+        d.nodes[2].role = SemanticRole::Emphasis;
+        let mut whitespace = s.clone();
+        if let Operation::Text { text, .. } = &mut whitespace.pages[0].operations[0] {
+            *text = " \t\n".into();
+        }
+        assert!(
+            d.validate(&whitespace).is_err(),
+            "whitespace-only nested wrappers have no visible content"
+        );
+        d.nodes[2].items.clear();
+        assert!(
+            d.validate(&scene(vec![])).is_err(),
+            "empty nested wrappers do not constitute content"
+        );
+    }
+    #[test]
+    fn emphasis_cannot_hide_block_descendants_inside_links() {
+        let target = "https://example.test/details";
+        let s = scene(vec![text(), link_operation(target)]);
+        for emphasis in [SemanticRole::Strong, SemanticRole::Emphasis] {
+            for block in [SemanticRole::Paragraph, SemanticRole::Heading { level: 1 }] {
+                let d = document(vec![
+                    node(
+                        0,
+                        None,
+                        SemanticRole::Paragraph,
+                        vec![SemanticItem::Child(1)],
+                    ),
+                    node(1, Some(0), emphasis.clone(), vec![SemanticItem::Child(2)]),
+                    node(
+                        2,
+                        Some(1),
+                        SemanticRole::Link {
+                            target: target.into(),
+                        },
+                        vec![SemanticItem::Child(3), annotation(1)],
+                    ),
+                    node(3, Some(2), block.clone(), vec![content(0)]),
+                ]);
+                assert!(
+                    d.validate(&s).is_err(),
+                    "Link cannot bypass inline emphasis context"
+                );
+                let existing = document(vec![
+                    node(
+                        0,
+                        None,
+                        SemanticRole::Link {
+                            target: target.into(),
+                        },
+                        vec![SemanticItem::Child(1), annotation(1)],
+                    ),
+                    node(1, Some(0), block, vec![content(0)]),
+                ]);
+                assert!(
+                    existing.validate(&s).is_ok(),
+                    "existing block Link outside emphasis is preserved"
+                );
+            }
+        }
     }
     #[test]
     fn section_and_paragraph_own_link_groups_without_owning_annotations() {
