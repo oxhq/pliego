@@ -33,6 +33,7 @@
         "test": [
             "@test:api2",
             "@test:api2-render",
+            "@php tests/render_result_bytes_test.php",
             "@test:api2-scene",
             "@test:windows-job-root",
             "@test:timings",

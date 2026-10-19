@@ -18,6 +18,7 @@ import sys
 
 PACKAGES = {"pliego-php": ("php", "Pliego\\Php\\"), "pliego-laravel": ("laravel", "Pliego\\Laravel\\")}
 CLASSES = ("Pliego\\Laravel\\DocumentFactory", "Pliego\\Laravel\\PendingDocument",
+           "Pliego\\Laravel\\ManagedRuntime", "Pliego\\Laravel\\Console\\InstallCommand",
            "Pliego\\Php\\DocumentEngine", "Pliego\\Php\\PreviewEngine", "Pliego\\Php\\PreviewResult",
            "Pliego\\Php\\ReviewedDocument", "Pliego\\Php\\RenderResult", "Pliego\\Php\\PreviewViewer")
 PHP_IDENTITY = r'''

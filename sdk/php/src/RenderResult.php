@@ -46,8 +46,23 @@ final readonly class RenderResult
         $this->deliveryIdentity = is_string($identity) ? $identity : null;
     }
 
+    /** API 2 reads verify the frozen delivery; legacy API 1 reads remain compatible. */
     public function bytes(): string
     {
+        if (($this->metadata['engine']['api'] ?? null) === 2 || array_key_exists('delivery', $this->metadata)) {
+            $snapshot = $this->verifiedPdfStream();
+            try {
+                $bytes = stream_get_contents($snapshot);
+                if ($bytes === false || strlen($bytes) !== $this->metadata['delivery']['pdf']['bytes']) {
+                    throw new RuntimeException('cannot read verified PDF delivery snapshot');
+                }
+
+                return $bytes;
+            } finally {
+                fclose($snapshot);
+            }
+        }
+
         $bytes = file_get_contents($this->pdfPath);
         if ($bytes === false) {
             throw new RuntimeException("cannot read rendered PDF {$this->pdfPath}");

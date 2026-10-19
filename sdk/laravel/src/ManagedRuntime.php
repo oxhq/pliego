@@ -19,6 +19,9 @@ use Throwable;
 final class ManagedRuntime
 {
     private const RELEASE_ROOT = 'https://github.com/oxhq/pliego/releases/download';
+    private const INSTALL_RECEIPT = '.pliego-runtime-install.json';
+
+    private string $manifestSha256;
 
     /** @var array{schema: int, version: string, api: int, release_ready: bool, assets: array<string, array{bytes: int, sha256: string, files: list<string>}>} */
     private array $manifest;
@@ -88,7 +91,23 @@ final class ManagedRuntime
         return $path;
     }
 
-    public function install(?string $platform = null): string
+    /** Verify the installed bytes explicitly; binary() keeps its inexpensive resolver behavior. */
+    public function verify(?string $platform = null): string
+    {
+        if ($this->binaryOverride !== null) {
+            throw new RuntimeException('Unset PLIEGO_BINARY before verifying the managed Pliego runtime.');
+        }
+        $this->requireReleaseReady();
+        $platform ??= self::platformKey();
+        $asset = $this->asset($platform);
+        $directory = $this->runtimeDirectory($this->installRoot, $platform);
+        $this->verifyInstalledReceipt($directory, $platform, $asset);
+        $this->assertInstalled($directory, $platform, $asset['files']);
+
+        return $directory.DIRECTORY_SEPARATOR.$this->executable($platform);
+    }
+
+    public function install(?string $platform = null, ?string $archivePath = null): string
     {
         if ($this->binaryOverride !== null) {
             throw new RuntimeException('Unset PLIEGO_BINARY before installing the managed Pliego runtime.');
@@ -108,12 +127,15 @@ final class ManagedRuntime
 
         try {
             $final = $this->runtimeDirectory($root, $platform);
-            if (is_dir($final) && ! is_link($final)) {
+            $existing = is_dir($final) && ! is_link($final);
+            if ($existing && (file_exists($final.DIRECTORY_SEPARATOR.self::INSTALL_RECEIPT)
+                || is_link($final.DIRECTORY_SEPARATOR.self::INSTALL_RECEIPT))) {
+                $this->verifyInstalledReceipt($final, $platform, $asset);
                 $this->assertInstalled($final, $platform, $asset['files']);
 
                 return $final.DIRECTORY_SEPARATOR.$this->executable($platform);
             }
-            if (file_exists($final) || is_link($final)) {
+            if (! $existing && (file_exists($final) || is_link($final))) {
                 throw new RuntimeException("Unsafe Pliego runtime path {$final}");
             }
 
@@ -124,10 +146,34 @@ final class ManagedRuntime
 
             try {
                 $archive = $stage.DIRECTORY_SEPARATOR.$asset['archive'];
-                $this->download($asset['url'], $archive);
+                if ($archivePath === null) {
+                    $this->download($asset['url'], $archive);
+                } else {
+                    $this->copyArchive($archivePath, $archive, $asset['bytes']);
+                }
                 $this->verifyArchive($archive, $asset['bytes'], $asset['sha256']);
                 $candidate = $this->extract($archive, $stage, $asset['bundle'], $asset['files']);
-                $this->assertInstalled($candidate, $platform, $asset['files']);
+                $this->assertInstalled($candidate, $platform, $asset['files'], prepareExecutable: true);
+                $inventory = $this->fileInventory($candidate, $asset['files']);
+
+                if ($existing) {
+                    // Older managed installs had no receipt.  Verify their exact
+                    // bytes against the pinned archive before recording one;
+                    // never bless a cached hash merely observed from disk.
+                    try {
+                        $existingInventory = $this->fileInventory($final, $asset['files'], $inventory);
+                    } catch (RuntimeException $error) {
+                        throw new RuntimeException('Existing Pliego runtime differs from the verified archive; no files were replaced.', 0, $error);
+                    }
+                    if ($existingInventory !== $inventory) {
+                        throw new RuntimeException('Existing Pliego runtime differs from the verified archive; no files were replaced.');
+                    }
+                    $this->assertInstalled($final, $platform, $asset['files']);
+                    $this->writeReceipt($final, $platform, $asset, $inventory, $stage);
+
+                    return $final.DIRECTORY_SEPARATOR.$this->executable($platform);
+                }
+                $this->writeReceipt($candidate, $platform, $asset, $inventory, $stage);
 
                 $versionDirectory = dirname($final);
                 $this->ensureDirectory($versionDirectory);
@@ -177,6 +223,44 @@ final class ManagedRuntime
             ->sink($destination)
             ->get($url)
             ->throw();
+    }
+
+    private function copyArchive(string $source, string $destination, int $expectedBytes): void
+    {
+        if ($source === '' || str_contains($source, "\0") || ! is_file($source) || is_link($source)) {
+            throw new RuntimeException('Local Pliego archive must be a regular non-symlink file.');
+        }
+        clearstatcache(true, $source);
+        $before = lstat($source);
+        if (! is_array($before) || ($before['mode'] & 0170000) !== 0100000 || $before['nlink'] !== 1) {
+            throw new RuntimeException('Local Pliego archive must be a single-link regular file.');
+        }
+        if ($before['size'] !== $expectedBytes) {
+            throw new RuntimeException('Local Pliego archive size mismatch before copying.');
+        }
+        $input = fopen($source, 'rb');
+        $output = null;
+        try {
+            if (! is_resource($input) || $this->fileIdentity(fstat($input)) !== $this->fileIdentity($before)) {
+                throw new RuntimeException('Local Pliego archive changed while opening it.');
+            }
+            $output = fopen($destination, 'xb');
+            if (! is_resource($output) || stream_copy_to_stream($input, $output, $expectedBytes + 1) !== $expectedBytes) {
+                throw new RuntimeException('Cannot copy the complete local Pliego archive.');
+            }
+            clearstatcache(true, $source);
+            if ($this->fileIdentity(fstat($input)) !== $this->fileIdentity($before)
+                || $this->fileIdentity(lstat($source)) !== $this->fileIdentity($before)) {
+                throw new RuntimeException('Local Pliego archive changed while copying it.');
+            }
+        } finally {
+            if (is_resource($input)) {
+                fclose($input);
+            }
+            if (is_resource($output)) {
+                fclose($output);
+            }
+        }
     }
 
     private function verifyArchive(string $archive, int $bytes, string $sha256): void
@@ -235,8 +319,11 @@ final class ManagedRuntime
     }
 
     /** @param list<string> $files */
-    private function assertInstalled(string $directory, string $platform, array $files): void
+    private function assertInstalled(string $directory, string $platform, array $files, bool $prepareExecutable = false): void
     {
+        if (! is_dir($directory) || is_link($directory)) {
+            throw new RuntimeException('Installed Pliego runtime directory is missing or unsafe.');
+        }
         foreach ($files as $file) {
             $path = $directory.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file);
             if (! is_file($path) || is_link($path)) {
@@ -245,8 +332,11 @@ final class ManagedRuntime
         }
 
         $binary = $directory.DIRECTORY_SEPARATOR.$this->executable($platform);
-        if ($platform !== 'windows-x86_64' && ! chmod($binary, 0755)) {
+        if ($prepareExecutable && $platform !== 'windows-x86_64' && ! chmod($binary, 0755)) {
             throw new RuntimeException("Cannot make Pliego executable {$binary}");
+        }
+        if ($platform !== 'windows-x86_64' && ! is_executable($binary)) {
+            throw new RuntimeException("Installed Pliego binary is not executable: {$binary}");
         }
         $lines = preg_split('/\R/', trim(($this->versionProbe)($binary))) ?: [];
         if (
@@ -255,6 +345,154 @@ final class ManagedRuntime
         ) {
             throw new RuntimeException('Installed Pliego runtime reported an incompatible version');
         }
+    }
+
+    /** @param array<string, mixed> $asset */
+    private function verifyInstalledReceipt(string $directory, string $platform, array $asset): void
+    {
+        $path = $directory.DIRECTORY_SEPARATOR.self::INSTALL_RECEIPT;
+        if (! is_file($path) || is_link($path)) {
+            throw new RuntimeException('Installed Pliego runtime has no safe integrity receipt; run pliego:install to verify it against the archive.');
+        }
+        clearstatcache(true, $path);
+        $before = lstat($path);
+        if (! is_array($before) || ($before['mode'] & 0170000) !== 0100000 || $before['nlink'] !== 1
+            || $before['size'] > 1_048_576 || is_link($path)) {
+            throw new RuntimeException('Installed Pliego runtime has no safe integrity receipt; run pliego:install to verify it against the archive.');
+        }
+        $raw = file_get_contents($path);
+        clearstatcache(true, $path);
+        if (! is_string($raw) || $this->fileIdentity($before) !== $this->fileIdentity(lstat($path))) {
+            throw new RuntimeException('Installed Pliego runtime receipt changed while reading it.');
+        }
+        try {
+            $receipt = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException $error) {
+            throw new RuntimeException('Installed Pliego runtime integrity receipt is invalid JSON.', 0, $error);
+        }
+        $files = is_array($receipt) ? ($receipt['files'] ?? null) : null;
+        $paths = $asset['files'];
+        sort($paths, SORT_STRING);
+        if (! is_array($files) || array_keys($files) !== $paths
+            || $receipt !== $this->receipt($platform, $asset, $files)) {
+            throw new RuntimeException('Installed Pliego runtime integrity receipt or file bytes differ from the verified installation.');
+        }
+        foreach ($files as $pin) {
+            if (! is_array($pin) || array_keys($pin) !== ['bytes', 'sha256'] || ! is_int($pin['bytes']) || $pin['bytes'] < 0
+                || ! is_string($pin['sha256']) || preg_match('/^[0-9a-f]{64}$/D', $pin['sha256']) !== 1) {
+                throw new RuntimeException('Installed Pliego runtime integrity receipt has invalid file pins.');
+            }
+        }
+        if ($this->fileInventory($directory, $asset['files'], $files) !== $files) {
+            throw new RuntimeException('Installed Pliego runtime integrity receipt or file bytes differ from the verified installation.');
+        }
+    }
+
+    /** @param list<string> $files @param array<string, array{bytes: int, sha256: string}>|null $expected @return array<string, array{bytes: int, sha256: string}> */
+    private function fileInventory(string $directory, array $files, ?array $expected = null): array
+    {
+        if (! is_dir($directory) || is_link($directory)) {
+            throw new RuntimeException('Installed Pliego runtime directory is missing or unsafe.');
+        }
+        $allowed = array_fill_keys($files, true);
+        $allowed[self::INSTALL_RECEIPT] = true;
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::SELF_FIRST,
+        );
+        foreach ($iterator as $entry) {
+            $relative = str_replace(DIRECTORY_SEPARATOR, '/', substr($entry->getPathname(), strlen(rtrim($directory, '/\\')) + 1));
+            if ($entry->isLink()) {
+                throw new RuntimeException("Installed Pliego runtime contains a symlink: {$relative}");
+            }
+            if ($entry->isDir()) {
+                if (! array_filter($files, static fn (string $file): bool => str_starts_with($file, $relative.'/'))) {
+                    throw new RuntimeException("Installed Pliego runtime contains an unexpected directory: {$relative}");
+                }
+            } elseif (! isset($allowed[$relative])) {
+                throw new RuntimeException("Installed Pliego runtime contains an unexpected file: {$relative}");
+            }
+        }
+        sort($files, SORT_STRING);
+        $inventory = [];
+        foreach ($files as $file) {
+            $path = $directory.DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $file);
+            if (! is_file($path) || is_link($path)) {
+                throw new RuntimeException("Installed Pliego runtime has an unsafe or missing file: {$file}");
+            }
+            clearstatcache(true, $path);
+            $before = lstat($path);
+            if (! is_array($before) || ($before['mode'] & 0170000) !== 0100000 || $before['nlink'] !== 1 || is_link($path)) {
+                throw new RuntimeException("Installed Pliego runtime has an unsafe or missing file: {$file}");
+            }
+            if ($expected !== null && $before['size'] !== $expected[$file]['bytes']) {
+                throw new RuntimeException('Installed Pliego runtime integrity receipt or file bytes differ from the verified installation.');
+            }
+            $hash = hash_file('sha256', $path);
+            clearstatcache(true, $path);
+            if (! is_string($hash) || $this->fileIdentity($before) !== $this->fileIdentity(lstat($path))) {
+                throw new RuntimeException("Installed Pliego runtime changed while hashing: {$file}");
+            }
+            $inventory[$file] = ['bytes' => $before['size'], 'sha256' => $hash];
+        }
+
+        return $inventory;
+    }
+
+    /** @param array<string, mixed> $asset @param array<string, mixed> $inventory @return array<string, mixed> */
+    private function receipt(string $platform, array $asset, array $inventory): array
+    {
+        return ['schema' => 'pliego.managed-runtime-install.v1', 'version' => $this->manifest['version'],
+            'api' => $this->manifest['api'], 'platform' => $platform, 'manifest_sha256' => $this->manifestSha256,
+            'archive' => ['bytes' => $asset['bytes'], 'sha256' => $asset['sha256']], 'files' => $inventory];
+    }
+
+    /** @param array<string, mixed> $asset @param array<string, mixed> $inventory */
+    private function writeReceipt(string $directory, string $platform, array $asset, array $inventory, string $stage): void
+    {
+        $path = $directory.DIRECTORY_SEPARATOR.self::INSTALL_RECEIPT;
+        // install() holds .install.lock throughout publication. Keep incomplete
+        // bytes in its exclusive staging directory, outside an existing runtime.
+        // Even an uncatchable interruption then leaves no partial final receipt.
+        if (file_exists($path) || is_link($path)) {
+            throw new RuntimeException('Cannot exclusively publish the Pliego runtime integrity receipt.');
+        }
+        $raw = json_encode($this->receipt($platform, $asset, $inventory), JSON_THROW_ON_ERROR)."\n";
+        $temporary = $stage.DIRECTORY_SEPARATOR.'.receipt-'.bin2hex(random_bytes(8)).'.tmp';
+        $stream = fopen($temporary, 'xb');
+        if (! is_resource($stream)) {
+            throw new RuntimeException('Cannot exclusively stage the Pliego runtime integrity receipt.');
+        }
+        try {
+            if (fwrite($stream, $raw) !== strlen($raw) || ! fflush($stream) || ! fsync($stream)) {
+                throw new RuntimeException('Cannot write the complete Pliego runtime integrity receipt.');
+            }
+            if (! fclose($stream)) {
+                throw new RuntimeException('Cannot close the complete Pliego runtime integrity receipt.');
+            }
+            $stream = null;
+            clearstatcache(true, $path);
+            if (file_exists($path) || is_link($path)) {
+                throw new RuntimeException('Cannot exclusively publish the Pliego runtime integrity receipt.');
+            }
+            if (! rename($temporary, $path)) {
+                throw new RuntimeException('Cannot publish the complete Pliego runtime integrity receipt.');
+            }
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+            if ((file_exists($temporary) || is_link($temporary)) && ! unlink($temporary)) {
+                throw new RuntimeException('Cannot remove the unpublished Pliego runtime integrity receipt.');
+            }
+        }
+    }
+
+    /** @param array<string|int, mixed>|false $row @return array<int, mixed> */
+    private function fileIdentity(array|false $row): array
+    {
+        return $row === false ? [] : array_map(static fn (string $key): mixed => $row[$key],
+            ['dev', 'ino', 'mode', 'nlink', 'size', 'mtime', 'ctime']);
     }
 
     private function probeVersion(string $binary): string
@@ -327,6 +565,7 @@ final class ManagedRuntime
                 || preg_match('/^[0-9a-f]{64}$/D', $asset['sha256']) !== 1
                 || ! is_array($asset['files'] ?? null)
                 || $asset['files'] === []
+                || ! array_is_list($asset['files'])
             ) {
                 throw new RuntimeException("Pliego runtime manifest asset {$platform} is invalid");
             }
@@ -335,10 +574,16 @@ final class ManagedRuntime
                     throw new RuntimeException("Pliego runtime manifest file for {$platform} is unsafe");
                 }
             }
+            if (count(array_unique($asset['files'], SORT_STRING)) !== count($asset['files'])
+                || in_array(self::INSTALL_RECEIPT, $asset['files'], true)) {
+                throw new RuntimeException("Pliego runtime manifest file inventory for {$platform} is duplicated or reserved");
+            }
             if (! in_array($this->executable($platform), $asset['files'], true)) {
                 throw new RuntimeException("Pliego runtime manifest asset {$platform} has no executable");
             }
         }
+
+        $this->manifestSha256 = hash('sha256', $contents);
 
         /** @var array{schema: int, version: string, api: int, release_ready: bool, assets: array<string, array{bytes: int, sha256: string, files: list<string>}>} $manifest */
         return $manifest;

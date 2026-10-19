@@ -118,18 +118,25 @@ class InstalledSdkTests(unittest.TestCase):
             runtime["classes"][name] = str(Path(report["packages"][package]["path"]) / "src/Client.php")
         with mock.patch("check_pliego_consumer_install.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(runtime))):
             self.assertEqual(verify_classes(report, "php")["runtime"], runtime)
-        for field in ("version", "reference", "path", "class-package", "missing-class"):
+        for field in ("version", "reference", "path", "class-package", "missing-class", "managed-runtime-package", "install-command-package"):
             with self.subTest(field=field):
                 changed = json.loads(json.dumps(runtime))
                 if field == "class-package":
                     changed["classes"]["Pliego\\Php\\RenderResult"] = str(self.consumer / "vendor/oxhq/pliego-laravel/src/Client.php")
                 elif field == "missing-class":
                     del changed["classes"]["Pliego\\Php\\RenderResult"]
+                elif field in ("managed-runtime-package", "install-command-package"):
+                    name = "Pliego\\Laravel\\ManagedRuntime" if field == "managed-runtime-package" else "Pliego\\Laravel\\Console\\InstallCommand"
+                    changed["classes"][name] = str(self.consumer / "vendor/oxhq/pliego-php/src/Client.php")
                 else:
                     changed["packages"]["oxhq/pliego-php"][field] = str(self.consumer) if field == "path" else "unexpected"
                 with mock.patch("check_pliego_consumer_install.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(changed))):
                     with self.assertRaises(ValueError):
                         verify_classes(report, "php")
+
+    def test_managed_runtime_and_installer_are_in_the_physical_consumer_reflection_contract(self):
+        self.assertIn("Pliego\\Laravel\\ManagedRuntime", CLASSES)
+        self.assertIn("Pliego\\Laravel\\Console\\InstallCommand", CLASSES)
 
 
 if __name__ == "__main__":
