@@ -6631,20 +6631,18 @@ document.fonts.ready.then(() => {
         let paper = if business.is_some() {
             PageDefinition::new(600.0, 800.0, PageMargins::new(36.0,36.0,36.0,36.0)).unwrap()
         } else { a4() };
-        let capture = DocumentSession::new_controlled(
-            &input,
-            RenderEnvironment::default(),
-            paper,
-            ResourcePolicyConfig::default(),
-            false,
-            ReadinessPolicy {
-                wait_for_fonts: true,
-                ..ReadinessPolicy::default()
-            },
-            DeterministicRuntimePolicy::default(),
-        )?
-        .prepare_capture_candidate()?
-        .capture()?;
+        let readiness = ReadinessPolicy { wait_for_fonts: true, ..ReadinessPolicy::default() };
+        let controlled = if let Some(name) = business {
+            // The existing fixture is one closed tree: document/CSS and sibling assets.
+            // Resolve that exact root explicitly; network and all external files stay denied.
+            let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/business-representative");
+            let document=LocalDocument::resolve(&root,Path::new(name).join("document.html")).unwrap();
+            let policy=ResourcePolicy::resolve(&ResourcePolicyConfig::default(),document.root());
+            DocumentSession::from_resolved_controlled(&document,policy,RenderEnvironment::default(),paper,false,readiness,DeterministicRuntimePolicy::default())?
+        } else {
+            DocumentSession::new_controlled(&input,RenderEnvironment::default(),paper,ResourcePolicyConfig::default(),false,readiness,DeterministicRuntimePolicy::default())?
+        };
+        let capture = controlled.prepare_capture_candidate()?.capture()?;
         let rejects_visual_target = matches!(case.as_str(), "link-empty-href" | "link-fragment");
         let ordinary_result = capture.render_pdf();
         let ordinary_rejection = if rejects_visual_target {
