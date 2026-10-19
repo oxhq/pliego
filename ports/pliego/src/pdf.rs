@@ -1172,7 +1172,9 @@ mod semantic_pdf20_tests {
             "logical Link(A) must precede B even though B painted first");
         let annot = pdf.split("endobj").find(|object| has_name(object, "Subtype", "Link")).unwrap();
         assert!(value_after_key(annot, "Contents").unwrap().starts_with("(A)"));
-        assert!(value_after_key(annot, "URI").unwrap().starts_with("(https://example.test/report)"));
+        // The first /URI is the /S name value, followed by the actual /URI key.
+        assert!(annot.match_indices("/URI").any(|(offset, _)|
+            annot[offset + 4..].trim_start().starts_with("(https://example.test/report)")));
         let page = pdf.split("endobj").find(|object| has_name(object, "Type", "Page")).unwrap();
         assert!(has_name(page, "Tabs", "S"));
         let annotation_key = integer_after_key(annot, "StructParent");

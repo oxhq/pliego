@@ -6615,8 +6615,10 @@ document.fonts.ready.then(() => {
             "image-no-alt" => "<h1>Heading</h1><p>Paragraph</p><img src='image.png'>",
             _ => panic!("unknown author semantic fixture"),
         };
+        // Synthetic link fixtures explicitly stay within the supported paint profile:
+        // text decorations remain unsupported; untouched business CSS is not rewritten.
         let synthetic_input = bundle.write("input.html", format!(
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title><style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title><style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}a{{text-decoration:none}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
         ));
         let business = match case.as_str() {
             "business-operations" => Some("operations-report"),
