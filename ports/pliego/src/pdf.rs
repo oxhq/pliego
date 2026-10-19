@@ -1438,7 +1438,12 @@ mod semantic_pdf20_tests {
         assert!(headers.iter().all(|object| has_name(object,"Scope","Column")));
         let data=objects.iter().filter(|object| has_name(object,"S","TD")).collect::<Vec<_>>();
         assert_eq!(data.len(),290);
-        let id=|value| format!("(pliego-semantic-{value})");
+        // TagId::from prefixes user IDs with U; assert its serialized bytes,
+        // as in the existing cross-page table test, rather than an unencoded ID.
+        let id=|value| format!("({})",String::from_utf8(semantic_header_id(value).as_bytes().to_vec()).unwrap());
+        for value in [2,3,4] {
+            assert!(headers.iter().any(|object| value_after_key(object,"ID").is_some_and(|value_bytes| value_bytes.starts_with(&id(value)))));
+        }
         let expected_footer=format!("[{}{}]",id(2),id(3));
         let merged=data.iter().filter(|object| value_after_key(object,"ColSpan").is_some_and(|value| value.starts_with('2'))).collect::<Vec<_>>();
         assert_eq!(merged.len(),1);
