@@ -1208,7 +1208,7 @@ fn retained_author_semantics(
                             result.unsupported.push("column descriptor has authored content"); return result;
                         }
                         child_columns += 1;
-                    } else if descendant.GetNodeValue().is_some_and(|value| !value.trim().is_empty()) {
+                    } else if descendant.GetNodeValue().is_some_and(|value| !value.to_string().trim().is_empty()) {
                         result.unsupported.push("column descriptor has authored content"); return result;
                     }
                 }
