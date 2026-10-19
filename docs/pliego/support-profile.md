@@ -8,10 +8,12 @@ a different document.
 
 ## Unreleased 0.4.0 candidate
 
-The source candidate keeps API 2, profile-null, the existing schema versions,
-offline resources and request-only page authority. API 1 remains deprecated,
-not removed. No semantic/accessibility profile or API 2 Chart.js capability is
-advertised. The additions are bounded by these source and regression contracts:
+The source candidate keeps profile-null API 2 as the default, with its existing
+schema versions, offline resources and request-only page authority. API 1 remains
+deprecated, not removed. A separately requested PDF/UA-2:2024 profile is available
+only with host-configured official validation, as described below. No API 2 Chart.js
+capability is advertised. The additions are bounded by these source and regression
+contracts:
 
 | Candidate addition | Exact boundary |
 | --- | --- |
@@ -28,6 +30,29 @@ release or a promise that every document using these features passes. The
 [candidate notes](../releases/v0.4.0.md) list the outstanding corpus, comparison
 and packaged-consumer gates. Everything below describes the published v0.3.3
 baseline unless it explicitly names the candidate.
+
+### Candidate explicit PDF/UA-2:2024 profile
+
+The exact profile reference is `pliego.profile.pdfua2-2024` version 1, based on
+PDF 2.0. The host must supply `--pdfua2-validator-config` with absolute Java/JAR
+paths and pinned identities; only that configured command advertises the profile.
+The caller selects it explicitly. The default profile-null tuple and null
+conformance semantics remain unchanged, and API 1 rejects profile selection.
+
+The admitted author-semantic model covers headings/paragraphs, figures with authored
+alternative text, explicitly decorative images, lists and typed table/header
+associations, including bounded spans and repeated-header ownership. Retained DOM
+ownership and pagination bind the semantic graph, public scene, PDF and evidence
+resources. Unknown roles, ambiguous ownership and unsupported authoring fail rather
+than being flattened or silently classified as artifacts. URI links in the visual
+candidate table above do not imply semantic Link support in this profile.
+
+The candidate requires official veraPDF 1.30.3 `ua2` machine validation for each
+profiled PDF before publishing success. Native fixtures and SDK evidence establish
+bounded capture, tagging, identity and review/download of the same retained PDF.
+They do not establish arbitrary HTML/CSS coverage, alternate-text quality or
+human/assistive-technology acceptance. This remains an unreleased candidate;
+passing those fixtures does not complete the unified release gates.
 
 ### Candidate WebCrypto security boundary
 
