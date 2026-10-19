@@ -436,6 +436,18 @@ def verify_artifact(job_root: Path, descriptor: Any, expected_path: str | None =
     return path
 
 
+def assert_profile_null_scene(scene: Any) -> None:
+    if (
+        not isinstance(scene, dict)
+        or scene.get("schema") != "pliego.document-scene"
+        or type(scene.get("version")) is not int
+        or scene["version"] != 2
+    ):
+        raise AssertionError("published scene is not DocumentScene v2")
+    if "semantic_layer" not in scene or scene["semantic_layer"] is not None:
+        raise AssertionError("profile-null scene requires an explicit null semantic_layer")
+
+
 def assert_render_success(
     binary: Path,
     payload: bytes,
@@ -501,8 +513,7 @@ def assert_render_success(
     if not pdf_path.read_bytes().startswith(b"%PDF-"):
         raise AssertionError("published document.pdf has no PDF header")
     scene = json.loads(scene_path.read_bytes())
-    if scene.get("schema") != "pliego.document-scene" or scene.get("version") != 2:
-        raise AssertionError("published scene is not DocumentScene v2")
+    assert_profile_null_scene(scene)
 
     bundle_bytes = bundle_path.read_bytes()
     bundle = json.loads(bundle_bytes)
