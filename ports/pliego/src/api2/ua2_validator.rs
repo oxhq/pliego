@@ -306,7 +306,7 @@ fn is_sha256(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 fn hash_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    super::hex_lower(&Sha256::digest(bytes))
 }
 fn verify_file(path: &Path, expected: &str) -> Result<(), ValidatorError> {
     reject_links(path)?;
@@ -334,7 +334,7 @@ fn verify_file(path: &Path, expected: &str) -> Result<(), ValidatorError> {
         }
         hasher.update(&block[..count]);
     }
-    if format!("{:x}", hasher.finalize()) != expected {
+    if super::hex_lower(&hasher.finalize()) != expected {
         return Err(failure("UA2 validator input digest mismatch"));
     }
     Ok(())
