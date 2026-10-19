@@ -12,6 +12,15 @@ php artisan pliego:install
 php artisan pliego:doctor
 ```
 
+For deployment checks, run `php artisan pliego:doctor --json`. It performs the same
+offline smoke and writes one compact JSON object followed by a newline. Exit `0`
+means `status: "passed"`; exit `1` means `status: "failed"`. Both use schema
+`pliego.doctor-report`, version `1`, with `report` and `error` fields. Success
+returns the existing doctor report, including the retained PDF, scene and bundle
+paths and delivery identity, with `error: null`. Failure returns `report: null`
+and `error: {"message": "..."}` containing the actionable failure message. The
+default command keeps its human-readable output.
+
 Ubuntu 22.04 x86_64 needs `ca-certificates`, `libfontconfig1`, `libegl1`, and
 `libgl1-mesa-dri`. Headless containers also need a writable mode-0700
 `XDG_RUNTIME_DIR`; no display server or Xvfb is required.

@@ -42,6 +42,14 @@ final readonly class Doctor
                 timeoutSeconds: $this->timeoutSeconds,
                 probeTimeoutSeconds: max(180, $this->timeoutSeconds),
             );
+        } catch (Throwable $error) {
+            throw new RuntimeException(
+                'Pliego doctor cannot initialize its configuration or work root: '.$error->getMessage(),
+                previous: $error,
+            );
+        }
+
+        try {
             $contract = $engine->contract();
         } catch (Throwable $error) {
             throw new RuntimeException(

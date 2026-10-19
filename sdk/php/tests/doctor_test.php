@@ -5,7 +5,10 @@ declare(strict_types=1);
 use Pliego\Php\Doctor;
 use Pliego\Php\Exception\TransportException;
 
-require dirname(__DIR__).'/vendor/autoload.php';
+$autoload = getenv('PLIEGO_TEST_AUTOLOAD');
+require is_string($autoload) && $autoload !== ''
+    ? $autoload
+    : dirname(__DIR__).'/vendor/autoload.php';
 
 function doctorExpect(bool $condition, string $message): void
 {
@@ -112,10 +115,20 @@ try {
     $filesystemRoot = DIRECTORY_SEPARATOR === '\\'
         ? substr((string) realpath($root), 0, 3)
         : DIRECTORY_SEPARATOR;
-    doctorFailure($doctor, $filesystemRoot, 'filesystem root');
+    $rootFailure = doctorFailure($doctor, $filesystemRoot, 'filesystem root');
+    doctorExpect(
+        str_starts_with($rootFailure->getMessage(), 'Pliego doctor cannot initialize its configuration or work root:'),
+        'unsafe work root is diagnosed before binary compatibility',
+    );
+    doctorExpect($rootFailure->getPrevious() instanceof InvalidArgumentException, 'unsafe root cause is preserved');
     $notDirectory = $root.'/not-a-directory';
     file_put_contents($notDirectory, "file\n");
-    doctorFailure($doctor, $notDirectory, 'cannot create');
+    $directoryFailure = doctorFailure($doctor, $notDirectory, 'cannot create');
+    doctorExpect(
+        str_starts_with($directoryFailure->getMessage(), 'Pliego doctor cannot initialize its configuration or work root:'),
+        'uncreatable work root is not diagnosed as an incompatible executable',
+    );
+    doctorExpect($directoryFailure->getPrevious() instanceof RuntimeException, 'work-root filesystem cause is preserved');
 } finally {
     putenv('PLIEGO_API2_RENDER_FAKE_MODE');
     putenv('PLIEGO_API2_PROBE_FAKE_MODE');

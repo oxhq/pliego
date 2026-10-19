@@ -25,6 +25,7 @@
     "scripts": {
         "release:check-runtime": "@php tests/release_runtime_manifest_test.php",
         "test:runtime": "@php tests/managed_runtime_test.php",
+        "test:doctor-command": "@php tests/doctor_command_test.php",
         "test:quickstart": "@php tests/quickstart_test.php",
         "test:timings": "@php tests/bridge_timings_test.php",
         "test:defaults": "@php tests/render_defaults_test.php",
@@ -38,7 +39,7 @@
             "@php tests/preview_integration_test.php",
             "@php tests/preview_resolution_integration_test.php"
         ],
-        "test": ["@test:runtime", "@test:quickstart", "@test:timings", "@test:storage", "@test:defaults", "@test:delivery"]
+        "test": ["@test:runtime", "@test:doctor-command", "@test:quickstart", "@test:timings", "@test:storage", "@test:defaults", "@test:delivery"]
     },
     "extra": {
         "laravel": {
