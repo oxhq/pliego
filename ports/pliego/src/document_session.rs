@@ -6735,7 +6735,8 @@ document.fonts.ready.then(() => {
                 write_new("bindings.txt", format!("{semantics:#?}").as_bytes());
             },
             "image-alt" | "decorative-image" | "nested-list" | "ordered-list" | "unowned-table"
-            | "table-associations" | "table-spans" | "table-multipage" | "all-roles" => {
+            | "table-associations" | "table-spans" | "table-multipage" | "all-roles"
+            | "list-custom-counter" => {
                 use pliego::semantics::{SemanticArtifactKind, SemanticRole};
                 let semantics = capture
                     .capture
@@ -6763,6 +6764,13 @@ document.fonts.ready.then(() => {
                 match case.as_str() {
                     "image-alt"=>assert!(semantics.nodes.iter().any(|node|matches!(&node.role,SemanticRole::Figure{alt} if alt=="Authored description"))),
                     "decorative-image"=>{assert!(!semantics.nodes.iter().any(|node|matches!(node.role,SemanticRole::Figure{..})));assert!(semantics.artifacts.iter().any(|a|matches!(a.kind,SemanticArtifactKind::DecorativeImage)));},
+                    "list-custom-counter"=>{
+                        // The pinned engine ignores unsupported counter-reset declarations;
+                        // the unrelated named counter must not change the real list-item label.
+                        let labels=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::ListLabel)).map(|node|text_for(node).trim().to_owned()).collect::<Vec<_>>();
+                        assert_eq!(labels,vec!["1.".to_owned()]);
+                        assert!(semantics.nodes.iter().any(|node|matches!(node.role,SemanticRole::List{numbering:pliego::semantics::SemanticListNumbering::Decimal})));
+                    },
                     "nested-list"|"ordered-list"=>{
                         let labels=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::ListLabel)).map(|node|text_for(node).trim().to_owned()).collect::<Vec<_>>();
                         let expected=if case=="ordered-list" {vec!["1.".to_owned(),"2.".to_owned()]}else{vec!["\u{2022}".to_owned(),"\u{2022}".to_owned(),"\u{2022}".to_owned()]};
