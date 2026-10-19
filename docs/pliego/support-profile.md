@@ -39,13 +39,17 @@ paths and pinned identities; only that configured command advertises the profile
 The caller selects it explicitly. The default profile-null tuple and null
 conformance semantics remain unchanged, and API 1 rejects profile selection.
 
-The admitted author-semantic model covers headings/paragraphs, figures with authored
+The admitted author-semantic model covers sections, headings/paragraphs, figures with authored
 alternative text, explicitly decorative images, lists and typed table/header
 associations, including bounded spans and repeated-header ownership. Retained DOM
 ownership and pagination bind the semantic graph, public scene, PDF and evidence
 resources. Unknown roles, ambiguous ownership and unsupported authoring fail rather
-than being flattened or silently classified as artifacts. URI links in the visual
-candidate table above do not imply semantic Link support in this profile.
+than being flattened or silently classified as artifacts. Semantic URI links require
+canonical HTTP, HTTPS or mailto targets and explicitly owned annotations. Their
+labels derive from retained text or linked-figure alternative text. Wrapped and
+multipage links retain one logical owner; nested links, internal destinations and
+unsupported label content fail closed. Text decoration remains outside the visual
+profile.
 
 The candidate requires official veraPDF 1.30.3 `ua2` machine validation for each
 profiled PDF before publishing success. Native fixtures and SDK evidence establish

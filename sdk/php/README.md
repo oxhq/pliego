@@ -222,8 +222,8 @@ text selection or an accessibility profile. See
 [ADR 0019](../../docs/pliego/adr/0019-native-preview-review.md) for the runtime
 boundary; admitting a PNG resource there does not admit it to Cairo96 acceptance.
 
-The client negotiates only Pliego's profile-null API 2 tuple. It requests no semantic or
-accessibility conformance profile and makes no PDF/UA claim. API 2 always denies live network access
+Profile-null remains the default. The explicit PDF/UA-2:2024 candidate profile requires
+the configured validator command described above. API 2 always denies live network access
 and host-font discovery. Fetch remote resources before the render, stage them as local files, and
 pass their paths through `InputAsset` entries in `assets`. `allowedHttpRoots` remains only for the
 deprecated API 1 compatibility client and is rejected by `DocumentEngine` with a migration message.
