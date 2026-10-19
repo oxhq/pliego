@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://pliego.dev/schema/document-semantics.pdfua2-2024.v1.json",
   "title": "Pliego PDF/UA-2:2024 document semantics",
-  "description": "Typed resource envelope. Native validation additionally enforces dense IDs, parent/child ordering, depth <=64, aggregate references <=262144, UTF-8 string byte limits, language variant uniqueness, scene ownership and valid list/table associations. Schema acceptance alone proves neither DOM capture nor PDF conformance.",
+  "description": "Typed resource envelope. Native validation additionally enforces dense IDs, parent/child ordering, depth <=64, aggregate references <=262144, UTF-8 string byte limits, language variant uniqueness, scene ownership, canonical link targets, link annotation ownership and valid list/table associations. Schema acceptance alone proves neither DOM capture nor PDF conformance.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -102,6 +102,38 @@
                     "properties": {
                       "type": {
                         "const": "paragraph"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "section"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "target"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "link"
+                      },
+                      "target": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 8192,
+                        "pattern": "^(?:https?://|mailto:)[\\x21-\\x7E]+(?![\\s\\S])",
+                        "description": "ASCII target in a supported URI scheme. Native model validation additionally requires the exact canonical URL and annotation ownership; schema acceptance alone does not establish either."
                       }
                     }
                   },
@@ -327,6 +359,22 @@
                       "properties": {
                         "type": {
                           "const": "content"
+                        },
+                        "value": {
+                          "$ref": "#/definitions/content_ref"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "type",
+                        "value"
+                      ],
+                      "properties": {
+                        "type": {
+                          "const": "annotation"
                         },
                         "value": {
                           "$ref": "#/definitions/content_ref"

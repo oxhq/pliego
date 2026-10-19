@@ -1128,6 +1128,7 @@ fn capture_layout_with_canvas_limits(
                 operations.push(PositionedOperation {
                     sequence: event.sequence,
                     structural_fragment_index: None,
+                    semantic_link_tag: None,
                     bounds,
                     authority: captured_text_operation_authority(text_run),
                     operation: Operation::Text {
@@ -1289,6 +1290,7 @@ fn capture_layout_with_canvas_limits(
                 operations.push(PositionedOperation {
                     sequence: event.sequence,
                     structural_fragment_index: None,
+                    semantic_link_tag: None,
                     bounds: bounds.clone(),
                     authority: rect.app_units.map(CapturedOperationAuthority::Bounds),
                     operation: Operation::Image {
@@ -1312,6 +1314,7 @@ fn capture_layout_with_canvas_limits(
                     operations.push(PositionedOperation {
                         sequence: event.sequence,
                         structural_fragment_index: None,
+                        semantic_link_tag: None,
                         bounds: bounds.clone(),
                         authority: border
                             .rect
@@ -1356,6 +1359,7 @@ fn capture_layout_with_canvas_limits(
                     operations.push(PositionedOperation {
                         sequence: event.sequence,
                         structural_fragment_index: None,
+                        semantic_link_tag: None,
                         bounds: bounds.clone(),
                         authority: paint_rect
                             .rect
@@ -1454,6 +1458,7 @@ fn capture_layout_with_canvas_limits(
         &repeated_header_fragments,
     )?;
     let semantic_sequences = distributed.operation_sequences;
+    let semantic_link_tags = distributed.operation_link_tags;
     let scene = DocumentScene {
         schema: crate::SCHEMA.into(),
         version: crate::SCHEMA_VERSION,
@@ -1467,6 +1472,7 @@ fn capture_layout_with_canvas_limits(
             &capture.paint_events,
             &fragments,
             &semantic_sequences,
+            &semantic_link_tags,
             &scene,
             &table_group_repeats,
             &repeated_header_fragments,
@@ -1512,6 +1518,8 @@ struct RetainedSemanticNode {
     #[serde(default)]
     alt: Option<String>,
     #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
     numbering: Option<String>,
     #[serde(default)]
     scope: Option<String>,
@@ -1545,6 +1553,7 @@ fn bind_author_semantics(
     events: &[CapturePaintEvent],
     fragments: &HashMap<usize, CaptureFragment>,
     sequences: &[Vec<usize>],
+    link_tags: &[Vec<Option<u64>>],
     scene: &DocumentScene,
     repeats: &[CaptureTableGroupRepeat],
     header_fragments: &HashMap<u64, RepeatedTableHeaderFragments>,
@@ -1553,7 +1562,7 @@ fn bind_author_semantics(
     if !matches!(author.version, 1 | 2) || !author.unsupported.is_empty() {
         return Err(SemanticError("unsupported retained author semantics"));
     }
-    if author.nodes.len() > MAX_SEMANTIC_NODES || sequences.len() != scene.pages.len() {
+    if author.nodes.len() > MAX_SEMANTIC_NODES || sequences.len() != scene.pages.len() || link_tags.len() != scene.pages.len() {
         return Err(SemanticError(
             "semantic capture budget or page ledger mismatch",
         ));
@@ -1616,7 +1625,7 @@ fn bind_author_semantics(
     let mut artifacts = Vec::new();
     let mut operation_count = 0usize;
     for (page_index, (page, ledger)) in scene.pages.iter().zip(sequences).enumerate() {
-        if page.operations.len() != ledger.len() {
+        if page.operations.len() != ledger.len() || link_tags[page_index].len() != ledger.len() {
             return Err(SemanticError("semantic operation ledger mismatch"));
         }
         operation_count = operation_count
@@ -1642,6 +1651,9 @@ fn bind_author_semantics(
                 | Operation::Path { meta, .. }
                 | Operation::Link { meta, .. } => meta,
             };
+            if !matches!(operation, Operation::Link { .. }) && link_tags[page_index][operation_index].is_some() {
+                return Err(SemanticError("anchor annotation authority attached to non-link paint"));
+            }
             let is_repeat = meta.semantics.as_ref().is_some_and(|s| {
                 s.role == "artifact" && s.label.as_deref() == Some("repeated-table-header")
             });
@@ -1674,9 +1686,10 @@ fn bind_author_semantics(
                 });
                 continue;
             }
-            // Unsupported links deliberately remain unowned; complete model
-            // coverage below rejects them with the existing capture diagnostic.
             if matches!(operation, Operation::Link { .. }) {
+                let tag = link_tags[page_index][operation_index]
+                    .ok_or(SemanticError("annotation has no exact retained anchor owner"))?;
+                references.entry((tag, "link".to_owned())).or_default().push((None, reference, None));
                 continue;
             }
             let tag = event
@@ -1729,6 +1742,8 @@ fn bind_author_semantics(
                 level: source.level,
             },
             "paragraph" => SemanticRole::Paragraph,
+            "section" => SemanticRole::Section,
+            "link" => SemanticRole::Link { target: source.target.clone().ok_or(SemanticError("link target is absent"))? },
             "figure" => SemanticRole::Figure {
                 alt: source
                     .alt
@@ -1764,6 +1779,7 @@ fn bind_author_semantics(
             _ => return Err(SemanticError("unsupported retained semantic role")),
         };
         let mut items = Vec::new();
+        let mut annotations = Vec::new();
         let legacy = source
             .fragment_tags
             .iter()
@@ -1815,11 +1831,13 @@ fn bind_author_semantics(
                                 return Err(SemanticError("mixed list label styles"));
                             }
                         }
-                        items.push(SemanticItem::Content(reference));
+                        if source_kind == "link" { annotations.push(SemanticItem::Annotation(reference)); }
+                        else { items.push(SemanticItem::Content(reference)); }
                     }
                 },
             }
         }
+        items.extend(annotations);
         nodes.push(SemanticNode {
             id: source.id,
             parent: source.parent,
@@ -2099,6 +2117,7 @@ fn append_canvas(
         operations.push(PositionedOperation {
             sequence,
             structural_fragment_index: None,
+            semantic_link_tag: None,
             bounds,
             operation,
             authority: None,
@@ -2272,6 +2291,7 @@ struct PositionedOperation {
     // Synthetic operations can use a descendant paint event for ordering without inheriting that
     // descendant's repeated-header membership.
     structural_fragment_index: Option<usize>,
+    semantic_link_tag: Option<u64>,
     bounds: Rect,
     operation: Operation,
     authority: Option<CapturedOperationAuthority>,
@@ -2279,6 +2299,7 @@ struct PositionedOperation {
 
 struct DistributedOperations {
     operation_sequences: Vec<Vec<usize>>,
+    operation_link_tags: Vec<Vec<Option<u64>>>,
     pages: Vec<Page>,
     page_operations: Vec<Vec<Option<CapturedOperationAuthority>>>,
 }
@@ -2371,6 +2392,7 @@ fn distribute_operations(
     }
 
     let mut operation_sequences = Vec::with_capacity(pages.len());
+    let mut operation_link_tags = Vec::with_capacity(pages.len());
     let mut scene_pages = Vec::with_capacity(pages.len());
     let mut page_operations = Vec::with_capacity(pages.len());
     for ((page, mut positioned), mut repeated) in
@@ -2388,6 +2410,7 @@ fn distribute_operations(
                 .map(|operation| operation.sequence)
                 .collect(),
         );
+        operation_link_tags.push(repeated.iter().map(|operation| operation.semantic_link_tag).collect());
         let (operations, authority) = repeated
             .into_iter()
             .map(|positioned| (positioned.operation, positioned.authority))
@@ -2403,6 +2426,7 @@ fn distribute_operations(
     }
     Ok(DistributedOperations {
         operation_sequences,
+        operation_link_tags,
         pages: scene_pages,
         page_operations,
     })
@@ -2984,6 +3008,7 @@ fn collect_links(links: Vec<CaptureLink>) -> Result<HashMap<u64, String>, Captur
 
 struct BoxLinkPlacement {
     fragment_index: usize,
+    tag_id: u64,
     bounds: Rect,
     app_units: Option<CapturedRectAppUnits>,
     target: String,
@@ -3065,6 +3090,7 @@ fn collect_box_link_placements(
             .or_default()
             .push(BoxLinkPlacement {
                 fragment_index,
+                tag_id,
                 bounds: rect.into_scene_rect(),
                 app_units: rect.app_units,
                 target: target.clone(),
@@ -3137,6 +3163,7 @@ fn append_link(
     operations.push(PositionedOperation {
         sequence,
         structural_fragment_index: None,
+        semantic_link_tag: Some(tag_id),
         bounds: bounds.clone(),
         authority,
         operation: Operation::Link {
@@ -3160,6 +3187,7 @@ fn append_box_links(
         operations.push(PositionedOperation {
             sequence,
             structural_fragment_index: Some(placement.fragment_index),
+            semantic_link_tag: Some(placement.tag_id),
             bounds: placement.bounds.clone(),
             // The unpainted anchor owns this rectangle, not its painted descendant.
             authority: placement.app_units.map(CapturedOperationAuthority::Bounds),
@@ -3254,6 +3282,7 @@ fn append_vector_image(
                 operations.push(PositionedOperation {
                     sequence,
                     structural_fragment_index: None,
+                    semantic_link_tag: None,
                     bounds: bounds.clone(),
                     authority: None,
                     operation: Operation::Path {
@@ -3302,6 +3331,7 @@ fn append_vector_image(
                 operations.push(PositionedOperation {
                     sequence,
                     structural_fragment_index: None,
+                    semantic_link_tag: None,
                     bounds: bounds.clone(),
                     authority: None,
                     operation: Operation::Image {
@@ -3380,6 +3410,7 @@ fn append_vector_image(
                 operations.push(PositionedOperation {
                     sequence,
                     structural_fragment_index: None,
+                    semantic_link_tag: None,
                     bounds,
                     authority: None,
                     operation: Operation::Text {
@@ -5212,6 +5243,7 @@ mod tests {
             PositionedOperation {
                 sequence: 0,
                 structural_fragment_index: None,
+                semantic_link_tag: None,
                 bounds: text_bounds,
                 authority: Some(CapturedOperationAuthority::Text {
                     font_size_app_units: 720,
@@ -5239,6 +5271,7 @@ mod tests {
             PositionedOperation {
                 sequence: 1,
                 structural_fragment_index: None,
+                semantic_link_tag: None,
                 bounds: image_bounds.clone(),
                 authority: Some(CapturedOperationAuthority::Bounds(CapturedRectAppUnits {
                     x: 600,
@@ -5525,6 +5558,7 @@ mod tests {
         PositionedOperation {
             sequence: 4,
             structural_fragment_index: None,
+            semantic_link_tag: None,
             bounds: bounds.clone(),
             authority: Some(CapturedOperationAuthority::Bounds(exact)),
             operation: Operation::Path {
@@ -5745,6 +5779,7 @@ mod tests {
             PositionedOperation {
                 sequence,
                 structural_fragment_index: None,
+                semantic_link_tag: None,
                 bounds: rect_from_app_units(CapturedRectAppUnits {
                     x: 600,
                     y: top,
@@ -6107,6 +6142,7 @@ mod tests {
             vec![PositionedOperation {
                 sequence: 4,
                 structural_fragment_index: None,
+                semantic_link_tag: None,
                 bounds: bounds.clone(),
                 authority: Some(CapturedOperationAuthority::Bounds(CapturedRectAppUnits {
                     x: 300,
@@ -6170,6 +6206,7 @@ mod tests {
         let mut positioned = PositionedOperation {
             sequence: 7,
             structural_fragment_index: None,
+            semantic_link_tag: None,
             bounds: bounds.clone(),
             authority: Some(CapturedOperationAuthority::Bounds(CapturedRectAppUnits {
                 x: 600,

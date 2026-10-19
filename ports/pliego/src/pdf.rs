@@ -320,6 +320,27 @@ fn render_document_pdf_internal<'font, 'image>(
     if let Some(semantics) = semantics {
         semantics.validate(scene).map_err(|error| PdfError::InvalidSemantics(error.to_string()))?;
     }
+    // Compute one bounded description per logical Link, before decoding any
+    // resources. The validated model owns the document-wide description budget;
+    // annotation fragments must never derive a name from a URL or paint order.
+    let mut semantic_annotation_owners = HashMap::<SemanticContentRef, u32>::new();
+    let mut semantic_link_labels = HashMap::<u32, String>::new();
+    if let Some(semantics) = semantics {
+        for node in &semantics.nodes {
+            if matches!(node.role, SemanticRole::Link { .. }) {
+                let label = semantics.link_label(scene, node.id)
+                    .map_err(|error| PdfError::InvalidSemantics(error.to_string()))?;
+                semantic_link_labels.insert(node.id, label);
+                for item in &node.items {
+                    if let SemanticItem::Annotation(reference) = item {
+                        if semantic_annotation_owners.insert(*reference, node.id).is_some() {
+                            return Err(PdfError::InvalidSemantics("annotation has multiple semantic owners".into()));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut settings = SerializeSettings::default();
     settings.enable_tagging = semantics.is_some();
@@ -364,14 +385,19 @@ fn render_document_pdf_internal<'font, 'image>(
             })?;
         let mut page = document.start_page_with(page_settings);
         let mut annotations = Vec::<Annotation>::new();
+        let mut tagged_annotations = Vec::<(SemanticContentRef, Annotation)>::new();
 
         {
             let mut surface = page.surface();
             for (operation_index, operation) in source_page.operations.iter().enumerate() {
                 let content_ref = SemanticContentRef { page_index, operation_index };
+                // A Link operation is an interactive rectangle, not painted
+                // content. Its annotation Identifier supplies an OBJR instead
+                // of an empty MCID in the marked-content stream.
+                let tagged_paint = semantics.is_some() && !matches!(operation, Operation::Link { .. });
                 // Validation covers every operation exactly once and refuses
-                // unsupported links. Only author-classified artifacts are excluded.
-                if semantics.is_some() {
+                // unsupported operations. Only author-classified artifacts are excluded.
+                if tagged_paint {
                     let tag = if let Some(kind) = artifacts.get(&content_ref) {
                         let kind = match kind {
                             SemanticArtifactKind::RepeatedTableHeader { .. } => ArtifactType::PaginationOther,
@@ -614,18 +640,26 @@ fn render_document_pdf_internal<'font, 'image>(
                             kind: "link",
                         })?;
                         let target = safe_link_target(target, operation_index)?;
-                        annotations.push(
-                            LinkAnnotation::new(
-                                rect,
-                                Target::Action(Action::from(LinkAction::new(target))),
-                            )
-                            .into(),
+                        let link = LinkAnnotation::new(
+                            rect,
+                            Target::Action(Action::from(LinkAction::new(target))),
                         );
+                        if semantics.is_some() {
+                            let owner = semantic_annotation_owners.get(&content_ref)
+                                .ok_or_else(|| PdfError::InvalidSemantics("link annotation has no semantic owner".into()))?;
+                            let label = semantic_link_labels.get(owner)
+                                .ok_or_else(|| PdfError::InvalidSemantics("link annotation has no logical description".into()))?;
+                            tagged_annotations.push((content_ref, Annotation::new_link(link, Some(label.clone()))));
+                        } else {
+                            // Preserve the exact ordinary annotation API and
+                            // optional-description behavior.
+                            annotations.push(link.into());
+                        }
                     },
                 }
                 Ok(())
                 })();
-                if semantics.is_some() {
+                if tagged_paint {
                     surface.end_tagged();
                 }
                 draw_result?;
@@ -635,6 +669,12 @@ fn render_document_pdf_internal<'font, 'image>(
 
         for annotation in annotations {
             page.add_annotation(annotation);
+        }
+        for (reference, annotation) in tagged_annotations {
+            let identifier = page.add_tagged_annotation(annotation);
+            if semantic_identifiers.insert(reference, identifier).is_some() {
+                return Err(PdfError::InvalidSemantics("annotation reference was emitted twice".into()));
+            }
         }
         page.finish();
     }
@@ -663,6 +703,11 @@ fn semantic_tag_tree(
                 SemanticItem::Content(content_ref) => {
                     let identifier = identifiers.remove(content_ref)
                         .ok_or_else(|| PdfError::InvalidSemantics("semantic content was not painted".into()))?;
+                    group.push(identifier);
+                },
+                SemanticItem::Annotation(reference) => {
+                    let identifier = identifiers.remove(reference)
+                        .ok_or_else(|| PdfError::InvalidSemantics("semantic annotation was not emitted".into()))?;
                     group.push(identifier);
                 },
                 SemanticItem::Child(id) => {
@@ -704,6 +749,8 @@ fn semantic_tag_group(node: &crate::semantics::SemanticNode) -> Result<TagGroup,
             .ok_or_else(|| PdfError::InvalidSemantics("zero table cell span".into()))
     };
     Ok(match &node.role {
+        SemanticRole::Section => TagGroup::new(StructureTag::Section),
+        SemanticRole::Link { .. } => TagGroup::new(StructureTag::Link),
         SemanticRole::Heading { level } => TagGroup::new(StructureTag::Hn(
             std::num::NonZeroU16::new(u16::from(*level))
                 .ok_or_else(|| PdfError::InvalidSemantics("zero heading level".into()))?, None)),
@@ -882,7 +929,7 @@ mod semantic_pdf20_tests {
         let paragraph = semantics.nodes.pop().unwrap();
         semantics.artifacts.extend(paragraph.items.into_iter().filter_map(|item| match item {
             SemanticItem::Content(reference) => Some(SemanticArtifact { reference, kind: SemanticArtifactKind::Decoration }),
-            SemanticItem::Child(_) => None,
+            SemanticItem::Child(_) | SemanticItem::Annotation(_) => None,
         }));
         assert!(matches!(render_document_pdf_with_semantics(&scene, font, |_| None, &semantics),
             Err(PdfError::InvalidSemantics(_))));
@@ -1069,6 +1116,187 @@ mod semantic_pdf20_tests {
         if let Some(directory) = std::env::var_os("PLIEGO_UA2_EXTENDED_TEST_OUTPUT_DIR") {
             std::fs::write(std::path::Path::new(&directory).join(name), bytes).unwrap();
         }
+    }
+
+    fn annotation(page_index: usize, operation_index: usize) -> SemanticItem {
+        SemanticItem::Annotation(SemanticContentRef { page_index, operation_index })
+    }
+
+    fn link_operation(width: f64) -> Operation {
+        Operation::Link {
+            bounds: crate::Rect { x: 8., y: 8., width, height: 16. },
+            target: "https://example.test/report".into(),
+            meta: OperationMeta::default(),
+        }
+    }
+
+    fn integer_after_key(object: &str, key: &str) -> usize {
+        value_after_key(object, key).unwrap()
+            .split(|c: char| c.is_whitespace() || "/<>()[]".contains(c))
+            .next().unwrap().parse().unwrap()
+    }
+
+    fn parent_tree_direct_ref(pdf: &str, key: usize) -> String {
+        let root = pdf.split("endobj").find(|object| has_name(object, "Type", "StructTreeRoot")).unwrap();
+        let nums = value_after_key(root, "Nums").unwrap().strip_prefix('[').unwrap().split(']').next().unwrap();
+        let tokens = nums.split_whitespace().collect::<Vec<_>>();
+        let entry = tokens.chunks_exact(4).find(|entry| entry[0].parse::<usize>().unwrap() == key).unwrap();
+        assert_eq!(entry[3], "R");
+        entry[1..].join(" ")
+    }
+
+    #[test]
+    fn ua2_section_link_connects_real_annotation_and_preserves_logical_order() {
+        let mut before = text_operation("B", 37);
+        if let Operation::Text { glyphs, .. } = &mut before { glyphs[0].x = 20.; }
+        let scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. },
+            operations: vec![before, text_operation("A", 36), link_operation(12.)] });
+        let semantics = DocumentSemantics {
+            title: "Authored section and link".into(), language: "en-US".into(), artifacts: vec![],
+            nodes: vec![
+                node(0, None, SemanticRole::Section, vec![SemanticItem::Child(1)]),
+                node(1, Some(0), SemanticRole::Paragraph, vec![SemanticItem::Child(2), content(0, 0)]),
+                node(2, Some(1), SemanticRole::Link { target: "https://example.test/report".into() },
+                    vec![annotation(0, 2), content(0, 1)]),
+            ],
+        };
+        let ordinary = render_document_pdf(&scene, font, |_| None).unwrap();
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        output_extended_fixture("section-link.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let section = element(&pdf, "Sect");
+        let paragraph = element(&pdf, "P");
+        let link = element(&pdf, "Link");
+        assert!(compact(value_after_key(section, "K").unwrap()).starts_with(&format!("[{}]", compact(&reference(paragraph)))));
+        assert!(compact(value_after_key(paragraph, "K").unwrap()).starts_with(&format!("[{}0]", compact(&reference(link)))),
+            "logical Link(A) must precede B even though B painted first");
+        let annot = pdf.split("endobj").find(|object| has_name(object, "Subtype", "Link")).unwrap();
+        assert!(value_after_key(annot, "Contents").unwrap().starts_with("(A)"));
+        assert!(value_after_key(annot, "URI").unwrap().starts_with("(https://example.test/report)"));
+        let page = pdf.split("endobj").find(|object| has_name(object, "Type", "Page")).unwrap();
+        assert!(has_name(page, "Tabs", "S"));
+        let annotation_key = integer_after_key(annot, "StructParent");
+        let page_key = integer_after_key(page, "StructParents");
+        assert_ne!(annotation_key, page_key);
+        assert_eq!(parent_tree_direct_ref(&pdf, annotation_key), reference(link));
+        assert_eq!(parent_tree_refs(&pdf, page_key), vec![reference(paragraph), reference(link)],
+            "annotation rectangles must not allocate a third, empty MCID");
+        let children = value_after_key(link, "K").unwrap();
+        let objr = children.split(">>").next().unwrap();
+        assert!(has_name(objr, "Type", "OBJR"));
+        assert!(compact(value_after_key(objr, "Obj").unwrap()).starts_with(&compact(&reference(annot))));
+        assert!(compact(value_after_key(objr, "Pg").unwrap()).starts_with(&compact(&reference(page))));
+        assert!(compact(children).contains(">>1]"), "Link owns the painted A MCID after its OBJR");
+        assert_eq!(ordinary, render_document_pdf(&scene, font, |_| None).unwrap());
+        assert!(!String::from_utf8_lossy(&ordinary).contains("/StructParent"));
+    }
+
+    #[test]
+    fn ua2_section_link_keeps_each_fragment_objr_on_its_exact_page() {
+        let mut scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. },
+            operations: vec![text_operation("B", 37), text_operation("A", 36), link_operation(24.)] });
+        scene.pages.push(Page { size: Size { width: 100., height: 100. },
+            operations: vec![text_operation("C", 38), link_operation(12.)] });
+        let semantics = DocumentSemantics {
+            title: "Authored fragmented link".into(), language: "en-US".into(), artifacts: vec![],
+            nodes: vec![
+                node(0, None, SemanticRole::Section, vec![SemanticItem::Child(1)]),
+                node(1, Some(0), SemanticRole::Paragraph, vec![SemanticItem::Child(2)]),
+                node(2, Some(1), SemanticRole::Link { target: "https://example.test/report".into() },
+                    vec![annotation(0, 2), annotation(1, 1), content(0, 1), content(0, 0), content(1, 0)]),
+            ],
+        };
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        output_extended_fixture("link-fragments-pages.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let links = pdf.split("endobj").filter(|object| has_name(object, "S", "Link")).collect::<Vec<_>>();
+        assert_eq!(links.len(), 1, "fragmentation must preserve one logical Link");
+        let link = links[0];
+        let annotations = pdf.split("endobj").filter(|object| has_name(object, "Subtype", "Link")).collect::<Vec<_>>();
+        let pages = pdf.split("endobj").filter(|object| has_name(object, "Type", "Page")).collect::<Vec<_>>();
+        assert_eq!(annotations.len(), 2, "each retained rectangle remains an annotation");
+        assert_eq!(pages.len(), 2);
+        let children = value_after_key(link, "K").unwrap();
+        let objrs = children.split(">>").filter(|part| has_name(part, "Type", "OBJR")).collect::<Vec<_>>();
+        assert_eq!(objrs.len(), 2);
+        let mut page_keys = Vec::new();
+        let mut annotation_keys = Vec::new();
+        let mut owner_counts = Vec::new();
+        for annot in &annotations {
+            assert!(value_after_key(annot, "Contents").unwrap().starts_with("(ABC)"),
+                "every physical fragment uses the complete logical label");
+            let page = pages.iter().find(|page| compact(value_after_key(page, "Annots").unwrap())
+                .starts_with(&format!("[{}]", compact(&reference(annot))))).unwrap();
+            assert!(has_name(page, "Tabs", "S"));
+            let annotation_key = integer_after_key(annot, "StructParent");
+            let page_key = integer_after_key(page, "StructParents");
+            annotation_keys.push(annotation_key);
+            page_keys.push(page_key);
+            assert_eq!(parent_tree_direct_ref(&pdf, annotation_key), reference(link));
+            let owners = parent_tree_refs(&pdf, page_key);
+            assert!(owners.iter().all(|owner| *owner == reference(link)));
+            owner_counts.push(owners.len());
+            let rect = value_after_key(annot, "Rect").unwrap().strip_prefix('[').unwrap()
+                .split(']').next().unwrap().split_whitespace()
+                .map(|number| number.parse::<f32>().unwrap()).collect::<Vec<_>>();
+            assert_eq!(rect, vec![6., 57., if owners.len() == 2 { 24. } else { 15. }, 69.],
+                "each source rectangle keeps its exact bounds after PDF's Y-axis transform");
+            assert!(value_after_key(annot, "QuadPoints").is_none(), "fragments must not be merged or synthesized");
+            let objr = objrs.iter().find(|part| compact(value_after_key(part, "Obj").unwrap())
+                .starts_with(&compact(&reference(annot)))).unwrap();
+            assert!(compact(value_after_key(objr, "Pg").unwrap()).starts_with(&compact(&reference(page))));
+        }
+        owner_counts.sort_unstable();
+        assert_eq!(owner_counts, vec![1, 2], "three painted runs, no annotation-only MCIDs");
+        assert_ne!(page_keys[0], page_keys[1]);
+        assert_ne!(annotation_keys[0], annotation_keys[1]);
+        assert!(annotation_keys.iter().all(|key| !page_keys.contains(key)));
+        assert!(compact(children.split(">>").nth(2).unwrap()).starts_with("10<<"),
+            "logical A then B retains MCIDs 1 then 0 after both OBJRs");
+        assert!(has_name(children, "Type", "OBJR"));
+        assert!(children.contains("/MCR"), "cross-page C requires an explicit marked-content reference");
+    }
+
+    #[test]
+    fn ua2_section_link_image_uses_figure_alt_as_annotation_contents() {
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 2, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[255,0,0, 0,255,0, 0,0,255, 255,255,0]).unwrap();
+            writer.finish().unwrap();
+        }
+        let scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. }, operations: vec![
+            Operation::Image { bounds: crate::Rect { x: 8., y: 8., width: 8., height: 16. },
+                resource: "linked-figure".into(), meta: OperationMeta::default() }, link_operation(8.)] });
+        let semantics = DocumentSemantics {
+            title: "Authored image link".into(), language: "en-US".into(), artifacts: vec![],
+            nodes: vec![
+                node(0, None, SemanticRole::Section, vec![SemanticItem::Child(1)]),
+                node(1, Some(0), SemanticRole::Paragraph, vec![SemanticItem::Child(2)]),
+                node(2, Some(1), SemanticRole::Link { target: "https://example.test/report".into() },
+                    vec![annotation(0, 1), SemanticItem::Child(3)]),
+                node(3, Some(2), SemanticRole::Figure { alt: "Four colored squares".into() }, vec![content(0, 0)]),
+            ],
+        };
+        let bytes = render_document_pdf_ua2_with_semantics(&scene, |_| None, |_| Some(png.as_slice()), &semantics).unwrap();
+        output_extended_fixture("link-image-alt.pdf", &bytes);
+        let pdf = String::from_utf8_lossy(&bytes);
+        let link = element(&pdf, "Link");
+        let figure = element(&pdf, "Figure");
+        let annot = pdf.split("endobj").find(|object| has_name(object, "Subtype", "Link")).unwrap();
+        assert!(value_after_key(annot, "Contents").unwrap().starts_with("(Four colored squares)"));
+        assert!(value_after_key(figure, "Alt").unwrap().starts_with("(Four colored squares)"));
+        assert!(compact(value_after_key(figure, "P").unwrap()).starts_with(&compact(&reference(link))));
+        assert_eq!(parent_tree_direct_ref(&pdf, integer_after_key(annot, "StructParent")), reference(link));
+        let page = pdf.split("endobj").find(|object| has_name(object, "Type", "Page")).unwrap();
+        assert_eq!(parent_tree_refs(&pdf, integer_after_key(page, "StructParents")), vec![reference(figure)],
+            "the image owns one MCID and its link rectangle owns only an OBJR");
+        let children = value_after_key(link, "K").unwrap();
+        assert!(has_name(children.split(">>").next().unwrap(), "Type", "OBJR"));
+        assert!(compact(children).contains(&format!(">>{}]", compact(&reference(figure)))));
     }
 
     #[test]

@@ -6480,6 +6480,15 @@ document.fonts.ready.then(() => {
             "all-roles",
             "table-unknown-headers",
             "table-cross-group-span",
+            "section-links",
+            "link-cross-page",
+            "href-less-anchor",
+            "link-empty-href",
+            "link-fragment",
+            "link-no-label",
+            "link-unsupported-target",
+            "business-operations",
+            "business-statement",
         ] {
             let output = run_isolated_test(
                 "document_session::tests::isolated_author_semantics_fixture",
@@ -6512,6 +6521,9 @@ document.fonts.ready.then(() => {
         if matches!(
             case.as_str(),
             "multipage-paragraph"
+                | "section-links"
+                | "link-cross-page"
+                | "href-less-anchor"
                 | "image-alt"
                 | "decorative-image"
                 | "nested-list"
@@ -6546,7 +6558,17 @@ document.fonts.ready.then(() => {
             "<h1>Table</h1><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody>{table_rows}</tbody></table>"
         );
         let all_roles = "<h1>Business report</h1><p>Café report.</p><img src='image.png' alt='Authored fixture diagram'><img src='image.png' alt=''><ul><li>Alpha</li><li>Beta</li></ul><ol><li>First</li><li>Second</li></ol><table><thead><tr><th id='item' scope='col'>Item</th><th id='value' scope='col'>Value</th></tr></thead><tbody><tr><th id='r0' scope='row' headers='item'>Row000</th><td headers='value r0'>Café 000</td></tr></tbody></table>";
+        let cross_page_label=(0..100).map(|index|format!("LinkWord{index:03}")).collect::<Vec<_>>().join(" ");
+        let cross_page_body=format!("<h1>Cross page</h1><p><a href='https://example.test/cross-page'>{cross_page_label}</a></p>");
         let body = match case.as_str() {
+            "link-cross-page" => cross_page_body.as_str(),
+            "section-links" => "<section><h1>Links</h1><p>Before <a href='https://example.test/long'>Long caf&#233; linked words wrap across lines</a> after.</p><section><p><a href='mailto:accounts@example.test'>Mail accounts</a></p><a href='https://example.test/image'><img src='image.png' alt='Linked tile description'></a></section></section>",
+            "href-less-anchor" => "<h1>Anchor</h1><p>Before <a>plain text</a> after.</p>",
+            "link-empty-href" => "<h1>Link</h1><p><a href=''>Empty target</a></p>",
+            "link-fragment" => "<h1 id='top'>Link</h1><p><a href='#top'>Internal</a></p>",
+            "link-no-label" => "<h1>Link</h1><a href='https://example.test/empty' style='display:block;width:20px;height:20px'></a>",
+            "link-unsupported-target" => "<h1>Link</h1><p><a href='https://example.test/target' target='_blank'>Target</a></p>",
+            "business-operations" | "business-statement" => "",
             "multipage-paragraph" => repeated.as_str(),
             "table-multipage" => table_paged.as_str(),
             "all-roles" => all_roles,
@@ -6593,13 +6615,24 @@ document.fonts.ready.then(() => {
             "image-no-alt" => "<h1>Heading</h1><p>Paragraph</p><img src='image.png'>",
             _ => panic!("unknown author semantic fixture"),
         };
-        let input = bundle.write("input.html", format!(
+        let synthetic_input = bundle.write("input.html", format!(
             "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title><style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
         ));
+        let business = match case.as_str() {
+            "business-operations" => Some("operations-report"),
+            "business-statement" => Some("long-statement"),
+            _ => None,
+        };
+        let input = business.map(|name| Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/business-representative").join(name).join("document.html"))
+            .unwrap_or(synthetic_input);
+        let paper = if business.is_some() {
+            PageDefinition::new(600.0, 800.0, PageMargins::new(36.0,36.0,36.0,36.0)).unwrap()
+        } else { a4() };
         let capture = DocumentSession::new_controlled(
             &input,
             RenderEnvironment::default(),
-            a4(),
+            paper,
             ResourcePolicyConfig::default(),
             false,
             ReadinessPolicy {
@@ -6636,11 +6669,29 @@ document.fonts.ready.then(() => {
         }
         write_new("authored.json", &serde_json::to_vec_pretty(&serde_json::json!({
             "case": case,
-            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
+            "business_source": business,
+            "business_source_unmodified": business.is_some(),
+            "source_path": input,
+            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"section-links"|"link-cross-page"|"href-less-anchor"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
             "font_source_sha256": content_address(&fs::read(bundle.0.join("Fixture.ttf")).unwrap()),
             "html_sha256": content_address(&fs::read(&input).unwrap()),
             "multipage_expected": if case == "multipage-paragraph" { Some(multipage_text.as_str()) } else { None },
         })).unwrap());
+        if let Some(name) = business {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/business-representative");
+            let mut sources = vec![format!("{name}/document.html"),format!("{name}/styles.css"),"assets/DejaVuSans.ttf".to_owned(),"assets/DejaVuSans-Bold.ttf".to_owned()];
+            if name == "operations-report" { sources.extend(["assets/DejaVuSerif-Italic.ttf","assets/local-mark.png","assets/inspection-tile.jpg"].map(str::to_owned)); }
+            let mut rows = Vec::new();
+            for relative in sources {
+                let bytes=fs::read(root.join(&relative)).unwrap();
+                let destination=input_copy.join(&relative);
+                fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination).unwrap();
+                std::io::Write::write_all(&mut file,&bytes).unwrap();file.sync_all().unwrap();
+                rows.push(serde_json::json!({"path":relative,"bytes":bytes.len(),"sha256":content_address(&bytes)}));
+            }
+            write_new("business-source.json",&serde_json::to_vec_pretty(&rows).unwrap());
+        }
         write_new("ordinary.pdf", &ordinary);
         write_new(
             "layout.json",
@@ -6651,6 +6702,50 @@ document.fonts.ready.then(() => {
             &capture.capture.scene.normalized_json().unwrap(),
         );
         match case.as_str() {
+            "section-links" | "link-cross-page" | "href-less-anchor" | "business-operations" => {
+                use pliego::semantics::{SemanticItem,SemanticRole};
+                let semantics=capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
+                let links=semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::Link{..})).collect::<Vec<_>>();
+                let expected:Vec<(&str,&str)>=match case.as_str() {
+                    "section-links"=>vec![("https://example.test/long","Long caf\u{e9} linked words wrap across lines"),("mailto:accounts@example.test","Mail accounts"),("https://example.test/image","Linked tile description")],
+                    "link-cross-page"=>vec![("https://example.test/cross-page",cross_page_label.as_str())],
+                    "business-operations"=>vec![("https://example.test/operations/041","OPEN-OPS-2026-041"),("mailto:ops@example.test","CONTACT-OPS-042")],
+                    _=>vec![],
+                };
+                assert_eq!(links.len(),expected.len());
+                let mut owned=std::collections::HashSet::new();
+                for (node,(target,label)) in links.iter().zip(expected) {
+                    assert!(matches!(&node.role,SemanticRole::Link{target:actual} if actual==target));
+                    assert_eq!(semantics.link_label(&capture.capture.scene,node.id).unwrap().split_whitespace().collect::<Vec<_>>().join(" "),label);
+                    let mut annotations=0;
+                    let mut seen_annotation=false;
+                    for item in &node.items {
+                        if let SemanticItem::Annotation(reference)=item {
+                            seen_annotation=true;annotations+=1;
+                            assert!(owned.insert((reference.page_index,reference.operation_index)));
+                            assert!(matches!(&capture.capture.scene.pages[reference.page_index].operations[reference.operation_index],Operation::Link{target:actual,..} if actual==target));
+                        } else {assert!(!seen_annotation,"annotation refs must follow logical content");}
+                    }
+                    assert!(annotations>0);
+                    if case == "section-links" && target == "https://example.test/long" {
+                        assert!(annotations > 1, "the authored narrow paragraph must retain multiple exact annotation rectangles for its wrapped link");
+                    }
+                    if case == "link-cross-page" {
+                        let annotation_pages=node.items.iter().filter_map(|item|match item {SemanticItem::Annotation(reference)=>Some(reference.page_index),_=>None}).collect::<std::collections::HashSet<_>>();
+                        assert!(annotation_pages.len() >= 2,"one actual DOM anchor must own annotation rectangles on multiple pages");
+                        assert!(capture.capture.scene.pages.len() >= 2);
+                        let text=node.content().map(|reference|match &capture.capture.scene.pages[reference.page_index].operations[reference.operation_index] {Operation::Text{text,..}=>text.as_str(),_=>panic!("cross-page anchor content must be authored text")}).collect::<String>();
+                        assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "),cross_page_label,"numbered authored sentinels must remain in logical order across pages");
+                    }
+                }
+                let visual=capture.capture.scene.pages.iter().flat_map(|page|&page.operations).filter(|op|matches!(op,Operation::Link{..})).count();
+                assert_eq!(owned.len(),visual,"every visual annotation needs exact semantic ownership");
+                if case=="section-links" {assert_eq!(semantics.nodes.iter().filter(|node|matches!(node.role,SemanticRole::Section)).count(),2);}
+                if case=="business-operations" {assert_eq!(capture.capture.scene.pages.len(),2);}
+                write_new("semantics.json",&serde_json::to_vec_pretty(semantics).unwrap());
+                write_new("ua2-candidate.pdf",&semantic_pdf?);
+                write_new("tagged-only.pdf",&capture.render_pdf_with_author_semantics()?);
+            },
             "heading-paragraph" | "multipage-paragraph" => {
                 let semantics = capture
                     .capture

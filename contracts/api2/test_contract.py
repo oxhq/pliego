@@ -150,7 +150,9 @@ def load_schemas() -> None:
 
     expected = {
         "bundle-manifest.v1.json",
+        "conformance-evidence.pdfua2-2024.v1.json",
         "document-scene.v2.json",
+        "document-semantics.pdfua2-2024.v1.json",
         "input-manifest.v1.json",
         "render-request.v1.json",
         "render-result.v1.json",

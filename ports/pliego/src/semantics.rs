@@ -10,6 +10,7 @@ pub const MAX_SEMANTIC_DEPTH: usize = 64;
 pub const MAX_SEMANTIC_NODES: usize = 16_384;
 pub const MAX_SEMANTIC_REFERENCES: usize = 262_144;
 pub const MAX_SEMANTIC_STRING_BYTES: usize = 8_192;
+pub const MAX_SEMANTIC_ANNOTATION_DESCRIPTION_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticContentRef {
@@ -37,6 +38,10 @@ pub enum SemanticTableScope {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SemanticRole {
+    Section,
+    Link {
+        target: String,
+    },
     Heading {
         level: u8,
     },
@@ -76,6 +81,7 @@ pub enum SemanticRole {
 pub enum SemanticItem {
     Child(u32),
     Content(SemanticContentRef),
+    Annotation(SemanticContentRef),
 }
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -168,6 +174,107 @@ fn supported_language(value: &str) -> bool {
 }
 
 impl DocumentSemantics {
+    /// Derive a Link's accessible name from its retained visible logical
+    /// content. Annotation rectangles never contribute text or reading order.
+    pub fn link_label(&self, scene: &DocumentScene, node_id: u32) -> Result<String, SemanticError> {
+        let link = self
+            .nodes
+            .get(node_id as usize)
+            .filter(|node| node.id == node_id)
+            .ok_or(SemanticError("link outside semantic graph"))?;
+        if !matches!(link.role, SemanticRole::Link { .. }) {
+            return Err(SemanticError("label requested for non-Link node"));
+        }
+        let mut pending = link
+            .items
+            .iter()
+            .rev()
+            .map(|item| (Some(*item), 0usize))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        let mut text = String::new();
+        let mut inspected = 0usize;
+        let mut separate = false;
+        while let Some((item, depth)) = pending.pop() {
+            inspected += 1;
+            if inspected > MAX_SEMANTIC_REFERENCES || depth > MAX_SEMANTIC_DEPTH {
+                return Err(SemanticError("link label traversal budget"));
+            }
+            let Some(item) = item else {
+                separate = true;
+                continue;
+            };
+            let part = match item {
+                SemanticItem::Annotation(_) => continue,
+                SemanticItem::Content(reference) => match operation_at(scene, reference)? {
+                    Operation::Text { text, glyphs, .. }
+                        if !text.is_empty() && !glyphs.is_empty() =>
+                    {
+                        text.as_str()
+                    },
+                    _ => return Err(SemanticError("link label content is not visible text")),
+                },
+                SemanticItem::Child(id) => {
+                    if !seen.insert(id) {
+                        return Err(SemanticError("cyclic or duplicate link label child"));
+                    }
+                    let child = self
+                        .nodes
+                        .get(id as usize)
+                        .filter(|node| node.id == id)
+                        .ok_or(SemanticError("link label child outside graph"))?;
+                    match &child.role {
+                        SemanticRole::Link { .. } => {
+                            return Err(SemanticError("nested Link is not supported"));
+                        },
+                        SemanticRole::Figure { alt } => {
+                            separate = true;
+                            pending.push((None, depth));
+                            alt.as_str()
+                        },
+                        SemanticRole::Heading { .. } | SemanticRole::Paragraph => {
+                            separate = true;
+                            pending.push((None, depth));
+                            pending.extend(
+                                child
+                                    .items
+                                    .iter()
+                                    .rev()
+                                    .map(|item| (Some(*item), depth + 1)),
+                            );
+                            continue;
+                        },
+                        _ => return Err(SemanticError("unsupported Link label child role")),
+                    }
+                },
+            };
+            let separator = usize::from(
+                separate
+                    && !text.is_empty()
+                    && !text.chars().next_back().is_some_and(char::is_whitespace)
+                    && !part.chars().next().is_some_and(char::is_whitespace),
+            );
+            if text
+                .len()
+                .checked_add(part.len())
+                .and_then(|len| len.checked_add(separator))
+                .is_none_or(|len| len > MAX_SEMANTIC_STRING_BYTES)
+            {
+                return Err(SemanticError("link label string budget"));
+            }
+            if separator != 0 {
+                text.push(' ');
+            }
+            text.push_str(part);
+            separate = false;
+        }
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            return Err(SemanticError("Link requires a visible nonempty label"));
+        }
+        Ok(normalized)
+    }
+
     pub fn validate(&self, scene: &DocumentScene) -> Result<(), SemanticError> {
         if self.title.trim().is_empty() || self.title.len() > MAX_SEMANTIC_STRING_BYTES {
             return Err(SemanticError("missing or oversized document title"));
@@ -195,6 +302,7 @@ impl DocumentSemantics {
         let mut children = HashSet::new();
         let mut table_for = HashMap::new();
         let mut depths = Vec::with_capacity(self.nodes.len());
+        let mut annotation_description_bytes = 0usize;
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id as usize != index {
                 return Err(SemanticError("semantic IDs must be dense logical ordinals"));
@@ -218,6 +326,37 @@ impl DocumentSemantics {
                         "figure requires authored nonempty bounded alternative",
                     ));
                 }
+            }
+            if let SemanticRole::Link { target } = &node.role {
+                if !canonical_link_target(target) {
+                    return Err(SemanticError("unsupported canonical Link target"));
+                }
+                let mut ancestor = node.parent;
+                while let Some(id) = ancestor {
+                    if matches!(self.nodes[id as usize].role, SemanticRole::Link { .. }) {
+                        return Err(SemanticError("nested Link is not supported"));
+                    }
+                    ancestor = self.nodes[id as usize].parent;
+                }
+                if !node
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, SemanticItem::Annotation(_)))
+                {
+                    return Err(SemanticError("Link requires an annotation"));
+                }
+                let label = self.link_label(scene, node.id)?;
+                let count = node
+                    .items
+                    .iter()
+                    .filter(|item| matches!(item, SemanticItem::Annotation(_)))
+                    .count();
+                annotation_description_bytes = label
+                    .len()
+                    .checked_mul(count)
+                    .and_then(|bytes| annotation_description_bytes.checked_add(bytes))
+                    .filter(|bytes| *bytes <= MAX_SEMANTIC_ANNOTATION_DESCRIPTION_BYTES)
+                    .ok_or(SemanticError("Link annotation description budget"))?;
             }
             let mut last_child = None;
             for item in &node.items {
@@ -253,6 +392,7 @@ impl DocumentSemantics {
                             },
                             SemanticRole::Heading { .. }
                             | SemanticRole::Paragraph
+                            | SemanticRole::Link { .. }
                             | SemanticRole::ListLabel
                             | SemanticRole::ListBody
                             | SemanticRole::TableHeader { .. }
@@ -264,6 +404,20 @@ impl DocumentSemantics {
                         if !allowed {
                             return Err(SemanticError(
                                 "semantic content incompatible with author role",
+                            ));
+                        }
+                    },
+                    SemanticItem::Annotation(reference) => {
+                        if !owned.insert(reference) {
+                            return Err(SemanticError("semantic content has multiple owners"));
+                        }
+                        let SemanticRole::Link { target } = &node.role else {
+                            return Err(SemanticError("annotation requires Link owner"));
+                        };
+                        if !matches!(operation_at(scene,reference)?,Operation::Link { target: actual,.. } if actual == target)
+                        {
+                            return Err(SemanticError(
+                                "Link annotation operation or target mismatch",
                             ));
                         }
                     },
@@ -294,6 +448,9 @@ impl DocumentSemantics {
             ) && node.items.is_empty()
             {
                 return Err(SemanticError("semantic leaf has no content"));
+            }
+            if matches!(node.role, SemanticRole::Section) && node.items.is_empty() {
+                return Err(SemanticError("Section requires supported child groups"));
             }
             if let SemanticRole::List { numbering } = node.role {
                 if node.items.is_empty() {
@@ -598,8 +755,25 @@ fn operation_at(
 }
 fn allowed_child(parent: &SemanticRole, child: &SemanticRole) -> bool {
     match parent {
+        SemanticRole::Section => matches!(
+            child,
+            SemanticRole::Section
+                | SemanticRole::Link { .. }
+                | SemanticRole::Heading { .. }
+                | SemanticRole::Paragraph
+                | SemanticRole::Figure { .. }
+                | SemanticRole::List { .. }
+                | SemanticRole::Table
+        ),
+        SemanticRole::Link { .. } => matches!(
+            child,
+            SemanticRole::Figure { .. } | SemanticRole::Heading { .. } | SemanticRole::Paragraph
+        ),
         SemanticRole::Heading { .. } | SemanticRole::Paragraph => {
-            matches!(child, SemanticRole::Figure { .. })
+            matches!(
+                child,
+                SemanticRole::Figure { .. } | SemanticRole::Link { .. }
+            )
         },
         SemanticRole::Figure { .. } | SemanticRole::ListLabel => false,
         SemanticRole::List { .. } => matches!(child, SemanticRole::ListItem),
@@ -722,6 +896,299 @@ mod tests {
             page_index: 0,
             operation_index: op,
         })
+    }
+    fn annotation(op: usize) -> SemanticItem {
+        SemanticItem::Annotation(SemanticContentRef {
+            page_index: 0,
+            operation_index: op,
+        })
+    }
+    fn link_operation(target: &str) -> Operation {
+        Operation::Link {
+            bounds: crate::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 10.0,
+            },
+            target: target.into(),
+            meta: OperationMeta::default(),
+        }
+    }
+    fn link_fixture() -> (DocumentScene, DocumentSemantics) {
+        let target = "https://example.test/details";
+        let mut first = text();
+        let mut second = text();
+        if let Operation::Text { text, .. } = &mut first {
+            *text = "Hel".into();
+        }
+        if let Operation::Text { text, .. } = &mut second {
+            *text = "lo \n world".into();
+        }
+        (
+            scene(vec![first, second, link_operation(target)]),
+            document(vec![node(
+                0,
+                None,
+                SemanticRole::Link {
+                    target: target.into(),
+                },
+                vec![content(0), annotation(2), content(1)],
+            )]),
+        )
+    }
+    #[test]
+    fn link_label_joins_logical_runs_without_inventing_spaces() {
+        let (s, d) = link_fixture();
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "Hello world");
+        let encoded = serde_json::to_value(&d).unwrap();
+        assert!(encoded["nodes"][0]["role"].get("label").is_none());
+        assert!(
+            serde_json::from_value::<SemanticRole>(serde_json::json!({
+                "type":"link","target":"https://example.test/","label":"invented"
+            }))
+            .is_err()
+        );
+    }
+    #[test]
+    fn section_and_paragraph_own_link_groups_without_owning_annotations() {
+        let (s, mut d) = link_fixture();
+        let mut link = d.nodes.remove(0);
+        link.id = 2;
+        link.parent = Some(1);
+        d.nodes = vec![
+            node(0, None, SemanticRole::Section, vec![SemanticItem::Child(1)]),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Paragraph,
+                vec![SemanticItem::Child(2)],
+            ),
+            link,
+        ];
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 2).unwrap(), "Hello world");
+        d.nodes[0].items.push(content(0));
+        assert!(d.validate(&s).is_err(), "Section cannot own raw paint");
+        d.nodes[0].items.clear();
+        assert!(d.validate(&s).is_err(), "Section cannot be empty");
+    }
+    #[test]
+    fn image_link_name_comes_from_figure_alternative() {
+        let target = "mailto:reader@example.test";
+        let s = scene(vec![
+            Operation::Image {
+                bounds: crate::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 10.0,
+                    height: 10.0,
+                },
+                resource: "image".into(),
+                meta: OperationMeta::default(),
+            },
+            link_operation(target),
+        ]);
+        let d = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Link {
+                    target: target.into(),
+                },
+                vec![SemanticItem::Child(1), annotation(1)],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Figure {
+                    alt: "Revenue chart".into(),
+                },
+                vec![content(0)],
+            ),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "Revenue chart");
+        let mut s = s;
+        for value in ["Open", "details"] {
+            let mut operation = text();
+            if let Operation::Text { text, .. } = &mut operation {
+                *text = value.into();
+            }
+            s.pages[0].operations.push(operation);
+        }
+        let mut d = d;
+        d.nodes[0].items = vec![
+            content(2),
+            SemanticItem::Child(1),
+            content(3),
+            annotation(1),
+        ];
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "Open Revenue chart details");
+    }
+    #[test]
+    fn block_link_name_boundaries_are_separated_without_changing_paint_text() {
+        let (s, mut d) = link_fixture();
+        let role = d.nodes[0].role.clone();
+        d.nodes = vec![
+            node(
+                0,
+                None,
+                role,
+                vec![
+                    SemanticItem::Child(1),
+                    SemanticItem::Child(2),
+                    annotation(2),
+                ],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Heading { level: 1 },
+                vec![content(0)],
+            ),
+            node(2, Some(0), SemanticRole::Paragraph, vec![content(1)]),
+        ];
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "Hel lo world");
+        assert!(matches!(&s.pages[0].operations[0],Operation::Text { text,.. } if text=="Hel"));
+    }
+    #[test]
+    fn link_annotation_missing_duplicate_wrong_target_or_kind_are_rejected() {
+        let (s, d) = link_fixture();
+        let mut missing = d.clone();
+        missing.nodes[0]
+            .items
+            .retain(|item| !matches!(item, SemanticItem::Annotation(_)));
+        assert!(missing.validate(&s).is_err());
+        let mut duplicate = d.clone();
+        duplicate.nodes[0].items.push(annotation(2));
+        assert!(duplicate.validate(&s).is_err());
+        let mut wrong = d.clone();
+        wrong.nodes[0].role = SemanticRole::Link {
+            target: "https://example.test/other".into(),
+        };
+        assert!(wrong.validate(&s).is_err());
+        wrong.nodes[0].role = SemanticRole::Paragraph;
+        assert!(wrong.validate(&s).is_err(), "annotation cannot belong to P");
+        wrong = d.clone();
+        wrong.nodes[0].items.push(annotation(0));
+        assert!(wrong.validate(&s).is_err(), "text cannot be annotation");
+        let mut orphan_scene = s.clone();
+        orphan_scene.pages[0]
+            .operations
+            .push(link_operation("https://example.test/details"));
+        assert!(
+            d.validate(&orphan_scene).is_err(),
+            "all visual annotations require ownership"
+        );
+        let mut unsafe_target = d.clone();
+        unsafe_target.nodes[0].role = SemanticRole::Link {
+            target: "javascript:alert(1)".into(),
+        };
+        assert!(unsafe_target.validate(&s).is_err());
+        let mut artifact = d.clone();
+        artifact.artifacts.push(SemanticArtifact {
+            reference: SemanticContentRef {
+                page_index: 0,
+                operation_index: 2,
+            },
+            kind: SemanticArtifactKind::Decoration,
+        });
+        assert!(artifact.validate(&s).is_err());
+        let mut bypass = document(vec![node(
+            0,
+            None,
+            SemanticRole::Paragraph,
+            vec![content(0), content(1)],
+        )]);
+        bypass.artifacts.push(SemanticArtifact {
+            reference: SemanticContentRef {
+                page_index: 0,
+                operation_index: 2,
+            },
+            kind: SemanticArtifactKind::Decoration,
+        });
+        assert!(
+            bypass.validate(&s).is_err(),
+            "unowned Link cannot be hidden as decoration"
+        );
+    }
+    #[test]
+    fn nested_links_and_empty_or_oversized_names_are_rejected() {
+        let (s, mut d) = link_fixture();
+        let target = "https://example.test/details";
+        d.nodes = vec![
+            node(
+                0,
+                None,
+                SemanticRole::Link {
+                    target: target.into(),
+                },
+                vec![SemanticItem::Child(1), annotation(2)],
+            ),
+            node(
+                1,
+                Some(0),
+                SemanticRole::Paragraph,
+                vec![content(0), SemanticItem::Child(2)],
+            ),
+            node(
+                2,
+                Some(1),
+                SemanticRole::Link {
+                    target: target.into(),
+                },
+                vec![content(1)],
+            ),
+        ];
+        assert!(d.validate(&s).is_err(), "nested Link cannot hide below P");
+        let (mut s, d) = link_fixture();
+        for operation in s.pages[0].operations.iter_mut().take(2) {
+            if let Operation::Text { text, .. } = operation {
+                *text = " \n\t".into();
+            }
+        }
+        assert!(d.validate(&s).is_err(), "whitespace is not a Link name");
+        if let Operation::Text { text, .. } = &mut s.pages[0].operations[0] {
+            *text = "x".repeat(MAX_SEMANTIC_STRING_BYTES + 1);
+        }
+        assert!(d.validate(&s).is_err());
+    }
+    #[test]
+    fn repeated_annotation_descriptions_have_a_document_budget() {
+        let target = "https://example.test/details";
+        let mut visible = text();
+        if let Operation::Text { text, .. } = &mut visible {
+            *text = "a".repeat(4096);
+        }
+        let mut operations = vec![visible];
+        let mut items = vec![content(0)];
+        for index in 1..=2049 {
+            operations.push(link_operation(target));
+            items.push(annotation(index));
+        }
+        let mut s = scene(operations);
+        let mut d = document(vec![node(
+            0,
+            None,
+            SemanticRole::Link {
+                target: target.into(),
+            },
+            items,
+        )]);
+        assert!(matches!(
+            d.validate(&s),
+            Err(SemanticError("Link annotation description budget"))
+        ));
+        s.pages[0].operations.pop();
+        d.nodes[0].items.pop();
+        assert!(
+            d.validate(&s).is_ok(),
+            "exact 8 MiB description budget is admitted"
+        );
     }
     #[test]
     fn logical_items_preserve_authored_order_independent_of_paint() {
@@ -929,5 +1396,106 @@ mod tests {
         assert_eq!(d, decoded);
         value["surprise"] = serde_json::json!(true);
         assert!(serde_json::from_value::<DocumentSemantics>(value).is_err());
+    }
+}
+
+pub fn canonical_link_target(target: &str) -> bool {
+    if target.len() > 8_192
+        || !target.is_ascii()
+        || target.ends_with(['?', '#'])
+        || !canonical_percent_encoding(target)
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(target) else {
+        return false;
+    };
+    if parsed.as_str() != target {
+        return false;
+    }
+    match parsed.scheme() {
+        "http" | "https" => {
+            parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.path().starts_with('/')
+                && decoded_path_has_no_dot_segments(parsed.path())
+        },
+        "mailto" => {
+            if parsed.host_str().is_some() || parsed.fragment().is_some() {
+                return false;
+            }
+            let Some((local, domain)) = parsed.path().rsplit_once('@') else {
+                return false;
+            };
+            !local.is_empty() && !domain.is_empty() && domain == domain.to_ascii_lowercase()
+        },
+        _ => false,
+    }
+}
+
+fn decoded_path_has_no_dot_segments(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut segment = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let decoded = if bytes[index] == b'%' {
+            let Some(high) = bytes.get(index + 1).and_then(|byte| hex_nibble(*byte)) else {
+                return false;
+            };
+            let Some(low) = bytes.get(index + 2).and_then(|byte| hex_nibble(*byte)) else {
+                return false;
+            };
+            index += 3;
+            high * 16 + low
+        } else {
+            let decoded = bytes[index];
+            index += 1;
+            decoded
+        };
+        if decoded == b'/' {
+            if segment == b"." || segment == b".." {
+                return false;
+            }
+            segment.clear();
+        } else {
+            segment.push(decoded);
+        }
+    }
+    segment != b"." && segment != b".."
+}
+
+fn canonical_percent_encoding(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'%' {
+            index += 1;
+            continue;
+        }
+        let Some((&high, rest)) = bytes.get(index + 1).zip(bytes.get(index + 2..)) else {
+            return false;
+        };
+        let Some(&low) = rest.first() else {
+            return false;
+        };
+        let Some(decoded) = hex_nibble(high).and_then(|high| {
+            hex_nibble(low).map(|low| high.saturating_mul(16).saturating_add(low))
+        }) else {
+            return false;
+        };
+        if decoded.is_ascii_alphanumeric() || b"-._~".contains(&decoded) {
+            return false;
+        }
+        index += 3;
+    }
+    true
+}
+
+fn hex_nibble(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
     }
 }

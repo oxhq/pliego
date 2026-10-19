@@ -894,6 +894,7 @@ struct LayoutDebugSemanticNode {
     role: &'static str,
     level: u8,
     alt: Option<String>,
+    target: Option<String>,
     numbering: Option<String>,
     scope: Option<String>,
     author_id: Option<String>,
@@ -926,6 +927,7 @@ fn push_author_node(
         role,
         level: 0,
         alt: None,
+        target: None,
         numbering: None,
         scope: None,
         author_id: None,
@@ -1019,6 +1021,7 @@ fn retained_author_semantics(
     let mut next_group = FxHashMap::<u32, u32>::default();
     let mut all_ids = FxHashSet::default();
     let mut suppressed = FxHashSet::default();
+    let mut link_tags = Vec::new();
     for node in document
         .upcast::<Node>()
         .traverse_preorder(ShadowIncluding::Yes)
@@ -1106,6 +1109,7 @@ fn retained_author_semantics(
             );
             let implemented = match name.as_str() {
                 "img" => matches!(attr.as_ref(), "src" | "alt" | "width" | "height"),
+                "a" => attr.as_ref() == "href",
                 "ol" => matches!(attr.as_ref(), "start" | "reversed" | "type"),
                 "li" => attr.as_ref() == "value",
                 "th" | "td" => matches!(attr.as_ref(), "headers" | "rowspan" | "colspan" | "scope"),
@@ -1138,11 +1142,35 @@ fn retained_author_semantics(
                 return result;
             }
         }
+        let link_target = if name == "a" {
+            let Some(raw) = element.get_attribute_string_value(&LocalName::from("href")) else {
+                // An anchor without href has no hyperlink semantics.
+                continue;
+            };
+            if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
+                result.unsupported.push("empty or internal link destination is not implemented");
+                return result;
+            }
+            let Some(target) = element.downcast::<HTMLAnchorElement>()
+                .and_then(|anchor| anchor.full_href_url_for_user_interface()) else {
+                result.unsupported.push("link destination is not resolvable");
+                return result;
+            };
+            let target = target.to_string();
+            metadata_bytes += target.len();
+            if target.len() > 8192 || metadata_bytes > 2 * 1024 * 1024 {
+                result.unsupported.push("semantic link metadata budget");
+                return result;
+            }
+            Some(target)
+        } else { None };
         let role = match name.as_str() {
             "html" | "head" | "meta" | "title" | "style" | "link" | "script" | "body" | "div"
             | "span" => continue,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
             "p" => "paragraph",
+            "section" => "section",
+            "a" => "link",
             "img" => "figure",
             "ul" | "ol" => "list",
             "li" => "list-item",
@@ -1241,6 +1269,8 @@ fn retained_author_semantics(
         let id = push_author_node(&mut result.nodes, parent, role);
         let entry = &mut result.nodes[id as usize];
         entry.author_id = author_id;
+        entry.target = link_target;
+        if role == "link" { link_tags.push((id, tag)); }
         if role == "heading" {
             entry.level = name.as_bytes()[1] - b'0';
         }
@@ -1366,6 +1396,14 @@ fn retained_author_semantics(
                 }
             }
         }
+    }
+    // Annotation objects follow the link's logical text/children, independent
+    // of painting or the placement of wrapped annotation rectangles.
+    for (id, tag_id) in link_tags {
+        result.nodes[id as usize].items.push(LayoutDebugSemanticItem::Source {
+            tag_id,
+            source_kind: "link",
+        });
     }
     result
 }

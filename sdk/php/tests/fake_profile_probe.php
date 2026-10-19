@@ -254,12 +254,52 @@ if ($request['profile'] !== null && $failed) {
 if ($request['profile'] !== null && !$failed) {
     mkdir($deliveryRoot.'/resources', 0700);
     $profile = $request['profile'];
-    $semanticBytes = fakeApi2Json(['schema'=>'pliego.document-semantics.pdfua2-2024','version'=>1,'profile'=>$profile,'document'=>['title'=>'Fake contract document','language'=>'en','nodes'=>[['id'=>0,'parent'=>null,'role'=>['type'=>'p'],'items'=>[]]],'artifacts'=>[]]]);
+    // Synthetic transport fixture: matching wire references do not prove DOM
+    // capture, font validity, a real PDF, or official conformance validation.
+    $target = 'https://example.test/reports/2024';
+    $fontBytes = "OTTO\0synthetic-profile-font";
+    $fontHash = hash('sha256', $fontBytes);
+    file_put_contents($deliveryRoot.'/resources/'.$fontHash, $fontBytes);
+    $semanticDocument = [
+        'schema' => 'pliego.document-semantics.pdfua2-2024',
+        'version' => 1,
+        'profile' => $profile,
+        'document' => [
+            'title' => 'Synthetic contract document', 'language' => 'en',
+            'nodes' => [
+                ['id' => 0, 'parent' => null, 'role' => ['type' => 'section'],
+                    'items' => [['type' => 'child', 'value' => 1]]],
+                ['id' => 1, 'parent' => 0, 'role' => ['type' => 'paragraph'],
+                    'items' => [['type' => 'child', 'value' => 2]]],
+                ['id' => 2, 'parent' => 1, 'role' => ['type' => 'link', 'target' => $target],
+                    'items' => [
+                        ['type' => 'content', 'value' => ['page_index' => 0, 'operation_index' => 0]],
+                        ['type' => 'annotation', 'value' => ['page_index' => 0, 'operation_index' => 1]],
+                    ]],
+            ],
+            'artifacts' => [],
+        ],
+    ];
+    $semanticTamper = getenv('PLIEGO_PROFILE_TAMPER') ?: '';
+    if ($semanticTamper === 'semantic-extra') { $semanticDocument['ignored'] = true; }
+    $semanticBytes = $semanticTamper === 'semantic-noncanonical'
+        ? json_encode($semanticDocument, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n"
+        : fakeApi2Json($semanticDocument);
     $semanticHash = hash('sha256', $semanticBytes);
     file_put_contents($deliveryRoot.'/resources/'.$semanticHash, $semanticBytes);
     $ref = ['schema'=>'pliego.document-semantics.pdfua2-2024','version'=>1,'profile'=>$profile,'resource'=>'sha256:'.$semanticHash,'media_type'=>'application/vnd.pliego.document-semantics+json'];
     $sceneDoc = json_decode(file_get_contents($deliveryRoot.'/scene.json'), true, flags:JSON_THROW_ON_ERROR);
     $sceneDoc['semantic_layer'] = $ref;
+    $sceneDoc['pages'][0]['operations'] = [
+        ['type' => 'text', 'text' => 'Read',
+            'font' => ['resource' => 'sha256:'.$fontHash, 'face_index' => 0,
+                'variations' => [], 'synthetic_bold' => false],
+            'font_size_app_units' => 720, 'color' => ['r' => 0, 'g' => 0, 'b' => 0, 'a' => 255],
+            'glyphs' => [['id' => 1, 'x' => 2_880, 'y' => 3_600, 'advance' => 2_400,
+                'text_range' => ['start' => 0, 'end' => 4]]]],
+        ['type' => 'link', 'bounds' => ['x' => 2_880, 'y' => 2_880, 'width' => 2_400, 'height' => 720],
+            'target' => $target],
+    ];
     file_put_contents($deliveryRoot.'/scene.json', fakeApi2Json($sceneDoc));
     $scene = fakeApi2Descriptor($deliveryRoot, 'scene.json', 'application/vnd.pliego.document-scene+json');
     $validation = ['schema'=>'pliego.ua2-validation','version'=>1,'validator'=>'veraPDF','validator_version'=>'1.30.3','profile'=>'ua2','java_sha256'=>str_repeat('a',64),'jar_sha256'=>'19f6edd5c92841a38d9b3b018a555b7ba173b13e4e0d29edecc232e5ba6c1d70','pdf_sha256'=>substr($pdf['sha256'],7),'pdf_bytes'=>$pdf['bytes'],'report'=>['passed_rules'=>1728,'passed_checks'=>300]];
@@ -277,11 +317,12 @@ if ($request['profile'] !== null && !$failed) {
     $evidenceHash = hash('sha256', $evidenceBytes);
     file_put_contents($deliveryRoot.'/resources/'.$evidenceHash, $evidenceBytes);
     $evidenceRef = ['schema'=>'pliego.conformance-evidence.pdfua2-2024','version'=>1,'profile'=>$profile,'resource'=>'sha256:'.$evidenceHash,'media_type'=>'application/vnd.pliego.conformance-evidence+json'];
-    $entries = [$pdf, $scene, fakeApi2Descriptor($deliveryRoot,'resources/'.$semanticHash,$ref['media_type']),fakeApi2Descriptor($deliveryRoot,'resources/'.$evidenceHash,$evidenceRef['media_type'])];
+    $entries = [$pdf, $scene, fakeApi2Descriptor($deliveryRoot,'resources/'.$semanticHash,$ref['media_type']),fakeApi2Descriptor($deliveryRoot,'resources/'.$evidenceHash,$evidenceRef['media_type']),fakeApi2Descriptor($deliveryRoot,'resources/'.$fontHash,'application/octet-stream')];
     usort($entries, static fn($a,$b)=>strcmp($a['path'],$b['path']));
     file_put_contents($deliveryRoot.'/bundle.json', fakeApi2Json(['schema'=>'pliego.bundle-manifest','version'=>1,'entries'=>$entries]));
     $delivery = ['pdf'=>$pdf,'scene'=>$scene,'bundle'=>fakeApi2Descriptor($deliveryRoot,'bundle.json','application/vnd.pliego.bundle-manifest+json')];
     $conformance = ['requested'=>$profile,'status'=>'satisfied','evidence'=>$evidenceRef];
+    if ($semanticTamper === 'semantic-bytes') { file_put_contents($deliveryRoot.'/resources/'.$semanticHash, ' ', FILE_APPEND); }
     if ($tamper === 'requested') { $conformance['requested'] = null; }
     if ($tamper === 'status') { $conformance['status'] = 'not-requested'; }
 }
