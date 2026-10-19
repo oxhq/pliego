@@ -22,3 +22,12 @@ The local condition change is by the Pliego contributors and uses the package's
 same dual license. Replace this copy with a released upstream fix only after the
 regression and exact-candidate fidelity gates pass. This is a source patch, not a
 claim that upstream shipped the fix.
+
+The tagging adapter also preserves standard PDF 2.0 namespaces: the generated
+Document root explicitly uses the PDF 2.0 standard namespace, and Title uses the
+standard Title role instead of an unmapped Krilla role. PDF 1.7 keeps its existing
+Document role and Title-to-P compatibility mapping. The namespace regressions
+check serialization behavior; they do not establish PDF/UA-2 conformance.
+The namespace dictionary uses the exact identifier `http://iso.org/pdf2/ssn`
+from ISO 32000-2 / WTPDF, rather than the different HTTPS/www identifier emitted
+by the pinned pdf-writer helper. Namespace identifiers are not URL aliases.

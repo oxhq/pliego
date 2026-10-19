@@ -8,11 +8,13 @@ use std::fmt;
 use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::color::rgb;
+use krilla::configure::{ConfigurationBuilder, PdfVersion};
 use krilla::geom::{PathBuilder, Point, Rect as PdfRect, Size as PdfSize, Transform};
 use krilla::image::Image;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule as PdfFillRule, Stroke as PdfStroke};
+use krilla::tagging::{Artifact, ContentTag, Identifier, SpanTag, Tag as StructureTag, TagGroup, TagTree};
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use krilla::{Data, Document, SerializeSettings};
 use unicode_segmentation::UnicodeSegmentation;
@@ -21,6 +23,7 @@ use vello_cpu::kurbo::{BezPath, PathEl};
 
 use crate::image_limits::{ImageBudget, ImageLimitExceeded, check_encoded_bytes};
 use crate::image_orientation::{jpeg_orientation, normalized_transform};
+use crate::semantics::{DocumentSemantics, SemanticContentRef, SemanticRole};
 use crate::{Color, DocumentScene, FillRule, ImageLimit, Operation};
 
 const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
@@ -87,6 +90,7 @@ pub enum FontEmbeddingRestriction {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PdfError {
     InvalidScene(&'static str),
+    InvalidSemantics(String),
     InvalidPageSize {
         width: f64,
         height: f64,
@@ -150,6 +154,7 @@ impl fmt::Display for PdfError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidScene(message) => write!(formatter, "invalid document scene: {message}"),
+            Self::InvalidSemantics(message) => write!(formatter, "invalid document semantics: {message}"),
             Self::InvalidPageSize { width, height } => {
                 write!(formatter, "invalid PDF page size {width}x{height}")
             },
@@ -247,8 +252,31 @@ impl std::error::Error for PdfError {}
 /// Serialize the validated scene directly to PDF without reshaping or laying out text again.
 pub fn render_document_pdf<'font, 'image>(
     scene: &DocumentScene,
+    resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
+    resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
+) -> Result<Vec<u8>, PdfError> {
+    render_document_pdf_internal(scene, resolve_font, resolve_image, None)
+}
+
+/// Export retained content with an explicit, validated semantic reading order.
+///
+/// This selects tagged PDF 2.0. It does not assert PDF/UA-2 conformance or use
+/// the unrelated PDF/UA-1 validator as a substitute. Unsupported or incomplete
+/// semantics fail before any PDF is returned; the ordinary export API is unchanged.
+pub fn render_document_pdf_with_semantics<'font, 'image>(
+    scene: &DocumentScene,
+    resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
+    resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
+    semantics: &DocumentSemantics,
+) -> Result<Vec<u8>, PdfError> {
+    render_document_pdf_internal(scene, resolve_font, resolve_image, Some(semantics))
+}
+
+fn render_document_pdf_internal<'font, 'image>(
+    scene: &DocumentScene,
     mut resolve_font: impl FnMut(&str) -> Option<PdfFontResource<'font>>,
     mut resolve_image: impl FnMut(&str) -> Option<&'image [u8]>,
+    semantics: Option<&DocumentSemantics>,
 ) -> Result<Vec<u8>, PdfError> {
     if let Err(message) = scene.validate() {
         if message.starts_with("glyph text range") {
@@ -257,17 +285,33 @@ pub fn render_document_pdf<'font, 'image>(
         return Err(PdfError::InvalidScene(message));
     }
     validate_text_mappings(scene)?;
+    if let Some(semantics) = semantics {
+        semantics.validate(scene).map_err(|error| PdfError::InvalidSemantics(error.to_string()))?;
+    }
 
     let mut settings = SerializeSettings::default();
-    settings.enable_tagging = false;
+    settings.enable_tagging = semantics.is_some();
+    if semantics.is_some() {
+        settings.configuration = ConfigurationBuilder::new()
+            .with_version(PdfVersion::Pdf20)
+            .finish()
+            .map_err(|error| PdfError::Backend(format!("PDF 2.0 configuration: {error:?}")))?;
+    }
     let mut document = Document::new_with(settings);
+    if let Some(semantics) = semantics {
+        document.set_metadata(krilla::metadata::Metadata::new()
+            .title(semantics.title.clone()).language(semantics.language.clone()));
+    }
+    let artifacts = semantics.map(|semantics| semantics.artifacts.iter().copied()
+        .collect::<std::collections::HashSet<_>>()).unwrap_or_default();
+    let mut semantic_identifiers = HashMap::<SemanticContentRef, Identifier>::new();
     let mut fonts = HashMap::<String, (Font, bool)>::new();
     let mut images = HashMap::<String, CachedPdfImage>::new();
     let mut image_budget = ImageBudget::default();
     let mut inspected_grid_bytes = 0;
     let mut cached_grid_cells = 0;
     let mut remaining_grid_cells = PDF_GRID_CELL_BUDGET;
-    for source_page in &scene.pages {
+    for (page_index, source_page) in scene.pages.iter().enumerate() {
         let width = pdf_length(source_page.size.width, "page.width")?;
         let height = pdf_length(source_page.size.height, "page.height")?;
         let page_settings =
@@ -281,6 +325,23 @@ pub fn render_document_pdf<'font, 'image>(
         {
             let mut surface = page.surface();
             for (operation_index, operation) in source_page.operations.iter().enumerate() {
+                let content_ref = SemanticContentRef { page_index, operation_index };
+                // Validation covers every operation exactly once and refuses
+                // unsupported links. Only author-classified artifacts are excluded.
+                if semantics.is_some() {
+                    let tag = if artifacts.contains(&content_ref) {
+                        ContentTag::Artifact(Artifact::default())
+                    } else {
+                        ContentTag::Span(SpanTag::empty())
+                    };
+                    let identifier = surface.start_tagged(tag);
+                    if !artifacts.contains(&content_ref) {
+                        semantic_identifiers.insert(content_ref, identifier);
+                    }
+                }
+                // Close the outer marked-content section even when drawing
+                // fails. Surface::drop requires balanced tags on Result errors.
+                let draw_result = (|| -> Result<(), PdfError> {
                 match operation {
                     Operation::Text {
                         text,
@@ -291,7 +352,7 @@ pub fn render_document_pdf<'font, 'image>(
                         ..
                     } => {
                         let Some(first_glyph) = glyphs.first() else {
-                            continue;
+                            return Ok(());
                         };
                         let source_font_size = *font_size;
                         let font_size = pdf_length(source_font_size, "font_size")?;
@@ -354,14 +415,15 @@ pub fn render_document_pdf<'font, 'image>(
                             ));
                             cursor_x += glyph.advance;
                         }
+                        let origin = Point::from_xy(
+                            pdf_length(first_glyph.x, "glyph.x")?,
+                            pdf_length(first_glyph.y, "glyph.y")?,
+                        );
                         if synthetic_bold && text_opacity != NormalizedF32::ONE {
                             surface.push_opacity(text_opacity);
                         }
                         surface.draw_glyphs(
-                            Point::from_xy(
-                                pdf_length(first_glyph.x, "glyph.x")?,
-                                pdf_length(first_glyph.y, "glyph.y")?,
-                            ),
+                            origin,
                             &pdf_glyphs,
                             pdf_font,
                             text,
@@ -469,7 +531,7 @@ pub fn render_document_pdf<'font, 'image>(
                                 surface.pop();
                                 surface.set_fill(old_fill);
                                 surface.set_stroke(old_stroke);
-                                continue;
+                                return Ok(());
                             }
                         }
                         if *orientation == image::metadata::Orientation::NoTransforms {
@@ -512,6 +574,12 @@ pub fn render_document_pdf<'font, 'image>(
                         );
                     },
                 }
+                Ok(())
+                })();
+                if semantics.is_some() {
+                    surface.end_tagged();
+                }
+                draw_result?;
             }
             surface.finish();
         }
@@ -521,10 +589,201 @@ pub fn render_document_pdf<'font, 'image>(
         }
         page.finish();
     }
+    if let Some(semantics) = semantics {
+        document.set_tag_tree(semantic_tag_tree(semantics, &mut semantic_identifiers)?);
+    }
     document.finish().map_err(|error| match error {
         krilla::error::KrillaError::Font(_, message) => PdfError::FontEmbedding(message),
         error => PdfError::Backend(error.to_string()),
     })
+}
+
+fn semantic_tag_tree(
+    semantics: &DocumentSemantics,
+    identifiers: &mut HashMap<SemanticContentRef, Identifier>,
+) -> Result<TagTree, PdfError> {
+    let mut tree = TagTree::new().with_lang(Some(semantics.language.clone()));
+    // The admitted vocabulary contains text-owning headings and paragraphs.
+    // Mixed parent text/children is rejected instead of inventing interleaving.
+    for node in &semantics.nodes {
+        if node.parent.is_some() {
+            return Err(PdfError::InvalidSemantics("nested text roles are not implemented".into()));
+        }
+        let mut group = match node.role {
+            SemanticRole::Heading { level } => TagGroup::new(StructureTag::Hn(
+                std::num::NonZeroU16::new(u16::from(level))
+                    .ok_or_else(|| PdfError::InvalidSemantics("zero heading level".into()))?,
+                None,
+            )),
+            SemanticRole::Paragraph => TagGroup::new(StructureTag::P),
+        };
+        for content_ref in &node.content {
+            let identifier = identifiers.remove(content_ref)
+                .ok_or_else(|| PdfError::InvalidSemantics("semantic content was not painted".into()))?;
+            group.push(identifier);
+        }
+        tree.push(group);
+    }
+    if !identifiers.is_empty() {
+        return Err(PdfError::InvalidSemantics("painted content has no semantic owner".into()));
+    }
+    Ok(tree)
+}
+
+#[cfg(test)]
+mod semantic_pdf20_tests {
+    use super::*;
+    use crate::semantics::SemanticNode;
+    use crate::{Glyph, OperationMeta, Page, Size, Utf8Range};
+
+    const FONT: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"));
+
+    fn scene_and_semantics() -> (DocumentScene, DocumentSemantics) {
+        let text = |value: &str, glyph| Operation::Text {
+            text: value.into(), font: "fixture-font".into(), font_size: 16.,
+            color: Color::default(), glyphs: vec![Glyph { id: glyph, x: 8., y: 20.,
+                advance: 12., text_range: Some(Utf8Range { start: 0, end: 1 }) }],
+            meta: OperationMeta::default(),
+        };
+        // Paint order intentionally differs from the author reading order.
+        let scene = DocumentScene::new(Page { size: Size { width: 100., height: 100. },
+            operations: vec![text("B", 37), text("A", 36)] });
+        let semantics = DocumentSemantics { title: "Fixture title".into(), language: "en-US".into(),
+            nodes: vec![
+                SemanticNode { id: 0, parent: None, role: SemanticRole::Heading { level: 1 },
+                    content: vec![SemanticContentRef { page_index: 0, operation_index: 1 }] },
+                SemanticNode { id: 1, parent: None, role: SemanticRole::Paragraph,
+                    content: vec![SemanticContentRef { page_index: 0, operation_index: 0 }] },
+            ], artifacts: vec![] };
+        (scene, semantics)
+    }
+
+    fn font(_: &str) -> Option<PdfFontResource<'static>> {
+        Some(PdfFontResource { bytes: FONT, face_index: 0, variations: &[], synthetic_bold: false })
+    }
+
+    fn value_after_key<'a>(object: &'a str, key: &str) -> Option<&'a str> {
+        let pattern = format!("/{key}");
+        object.match_indices(&pattern).find_map(|(start, _)| {
+            let rest = &object[start + pattern.len()..];
+            let delimiter = rest.chars().next()?;
+            (delimiter.is_whitespace() || "/<>()[]".contains(delimiter))
+                .then(|| rest.trim_start())
+        })
+    }
+
+    fn has_name(object: &str, key: &str, value: &str) -> bool {
+        value_after_key(object, key).and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| name.split(|c: char| c.is_whitespace() || "/<>()[]".contains(c))
+                .next() == Some(value))
+    }
+
+    fn element<'a>(pdf: &'a str, role: &str) -> &'a str {
+        // Product PDFs stay compact. Read PDF name delimiters instead of
+        // requiring pretty-print spaces/newlines that production does not emit.
+        pdf.split("endobj").find(|object| has_name(object, "Type", "StructElem")
+            && has_name(object, "S", role)).expect("structure element")
+    }
+
+    fn reference(object: &str) -> String {
+        let header = object.lines().find(|line| line.ends_with(" 0 obj")).expect("object header");
+        header.replace(" obj", " R")
+    }
+
+    #[test]
+    fn semantic_pdf20_keeps_author_order_independent_of_paint_order() {
+        let (scene, semantics) = scene_and_semantics();
+        let original = scene.clone();
+        let bytes = render_document_pdf_with_semantics(&scene, font, |_| None, &semantics).unwrap();
+        if let Some(path) = std::env::var_os("PLIEGO_PDF20_TEST_OUTPUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        assert_eq!(scene, original);
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.starts_with("%PDF-2.0"));
+        let document = element(&pdf, "Document");
+        let heading = reference(element(&pdf, "H1"));
+        let paragraph = reference(element(&pdf, "P"));
+        assert!(document.find(&heading).unwrap() < document.find(&paragraph).unwrap());
+        let children = |object: &str| value_after_key(object, "K").unwrap().strip_prefix('[').unwrap()
+            .split(']').next().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(children(element(&pdf, "H1")), "1");
+        assert_eq!(children(element(&pdf, "P")), "0");
+        // The parent array indexes paint MCIDs, unlike the Document's reading
+        // order: MCID0 belongs to P, while MCID1 belongs to H1.
+        assert!(pdf.contains(&format!("[{paragraph} {heading}]")));
+        assert!(pdf.contains("/ParentTree"));
+        assert!(value_after_key(&pdf, "Lang").unwrap().starts_with("(en-US)"));
+        assert!(pdf.contains("Fixture title"));
+        assert!(pdf.contains("http://iso.org/pdf2/ssn"));
+        assert!(!pdf.contains("pdfuaid:part"));
+    }
+
+    #[test]
+    fn missing_semantic_owner_fails_before_resolving_resources() {
+        let (scene, mut semantics) = scene_and_semantics();
+        semantics.nodes.pop();
+        let result = render_document_pdf_with_semantics(&scene,
+            |_| panic!("invalid semantics must precede font resolution"),
+            |_| panic!("invalid semantics must precede image resolution"), &semantics);
+        assert!(matches!(result, Err(PdfError::InvalidSemantics(_))));
+    }
+
+    #[test]
+    fn semantic_missing_font_returns_error_without_panicking_on_open_tag() {
+        let (scene, semantics) = scene_and_semantics();
+        let result = std::panic::catch_unwind(||
+            render_document_pdf_with_semantics(&scene, |_| None, |_| None, &semantics));
+        assert!(matches!(result, Ok(Err(PdfError::MissingFont(_)))));
+    }
+
+    #[test]
+    fn semantic_invalid_font_returns_error_without_panicking_on_open_tag() {
+        let (scene, semantics) = scene_and_semantics();
+        let result = std::panic::catch_unwind(|| render_document_pdf_with_semantics(&scene,
+            |_| Some(PdfFontResource { bytes: b"not an OpenType font", face_index: 0,
+                variations: &[], synthetic_bold: false }), |_| None, &semantics));
+        assert!(matches!(result, Ok(Err(PdfError::InvalidFont(_)))));
+    }
+
+    #[test]
+    fn unrepresentable_bold_origin_returns_error_before_opening_opacity_in_both_modes() {
+        let (mut scene, semantics) = scene_and_semantics();
+        if let Operation::Text { color, glyphs, .. } = &mut scene.pages[0].operations[0] {
+            color.a = 0.5;
+            glyphs[0].x = 1e300;
+        }
+        scene.validate().unwrap();
+        semantics.validate(&scene).unwrap();
+        let bold_font = |_: &str| Some(PdfFontResource {
+            bytes: FONT, face_index: 0, variations: &[], synthetic_bold: true });
+        let ordinary = std::panic::catch_unwind(|| render_document_pdf(&scene, bold_font, |_| None));
+        assert!(matches!(ordinary, Ok(Err(PdfError::ValueOutOfRange { field: "glyph.x", .. }))));
+        let semantic = std::panic::catch_unwind(||
+            render_document_pdf_with_semantics(&scene, bold_font, |_| None, &semantics));
+        assert!(matches!(semantic, Ok(Err(PdfError::ValueOutOfRange { field: "glyph.x", .. }))));
+    }
+
+    #[test]
+    fn real_content_cannot_be_silently_classified_as_artifact() {
+        let (scene, mut semantics) = scene_and_semantics();
+        let paragraph = semantics.nodes.pop().unwrap();
+        semantics.artifacts.extend(paragraph.content);
+        assert!(matches!(render_document_pdf_with_semantics(&scene, font, |_| None, &semantics),
+            Err(PdfError::InvalidSemantics(_))));
+    }
+
+    #[test]
+    fn ordinary_export_keeps_pdf17_without_tag_tree_or_semantic_metadata() {
+        let (scene, _) = scene_and_semantics();
+        let bytes = render_document_pdf(&scene, font, |_| None).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(pdf.starts_with("%PDF-1.7"));
+        assert!(!pdf.contains("/StructTreeRoot"));
+        assert!(!pdf.contains("Fixture title"));
+        assert!(!pdf.contains("pdfuaid:part"));
+    }
 }
 
 /// Coalesce per-character shaping ranges into PDF extraction units. Positioned marks inside an

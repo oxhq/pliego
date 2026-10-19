@@ -405,5 +405,23 @@
     "old_condition": "if approx_eq!(f32, glyph.x_offset(1.0), 0.0, epsilon = 0.001) {",
     "new_condition": "if glyph.x_offset(1.0) == 0.0 {",
     "reason": "Only exactly zero x offset may use the no-positioning singleton Tj shortcut; nonzero offsets retain the existing TJ implementation."
-  }
+  },
+  "additional_patches": [
+    {
+      "path": "src/interchange/tagging/mod.rs",
+      "original_bytes": 53200,
+      "original_sha256": "3ca36fab92b870d0b96a74601192269bb248d3880a99ea6cca740347bebed4ea",
+      "patched_bytes": 56676,
+      "patched_sha256": "9fc19bc7602eec52c93007d5a857d77e78f96211a316d288b24eb93680340b11",
+      "reason": "Use standard PDF2.0 namespace for Document and Title while retaining PDF1.7 serialization; bounded namespace regressions do not claim PDF/UA-2 conformance."
+    },
+    {
+      "path": "src/serialize.rs",
+      "original_bytes": 42001,
+      "original_sha256": "4f2c439dbd20006eea112e056b2f1a5ba98a1ede9227a45f66a6df46fb1a07e8",
+      "patched_bytes": 42295,
+      "patched_sha256": "d802b7fa944ad0dd80ae59b5b2b1168ec52cbeca6d1753bf4cb54aeb723af7b6",
+      "reason": "Use exact PDF 2.0 namespace identifier http://iso.org/pdf2/ssn from WTPDF/ISO32000-2, instead of the different HTTPS/www identifier in the pdf-writer0.15 helper."
+    }
+  ]
 }

@@ -14,6 +14,8 @@ mod image_limits;
 pub mod image_orientation;
 pub mod pdf;
 pub mod raster;
+#[doc(hidden)]
+pub mod semantics;
 
 pub use image_limits::{IMAGE_LIMITS, ImageLimit, ImageLimits};
 

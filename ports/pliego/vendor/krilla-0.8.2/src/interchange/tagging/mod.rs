@@ -570,7 +570,13 @@ impl TagKind {
             // Custom structure roles that are registered in the `RoleMap`.
             Self::Datetime(_) => write_kind_custom(sc, struct_elem, Name(b"Datetime")),
             Self::Terms(_) => write_kind_custom(sc, struct_elem, Name(b"Terms")),
-            Self::Title(_) => write_kind_custom(sc, struct_elem, Name(b"Title")),
+            Self::Title(_) => {
+                if pdf_version < PdfVersion::Pdf20 {
+                    write_kind_custom(sc, struct_elem, Name(b"Title"));
+                } else {
+                    struct_elem.kind_2(StructRole2::Title, sc.pdf2_ns.ssn_ref);
+                }
+            }
             // PDF 2.0 structure roles that are conditionally registered.
             Self::Hn(tag) => {
                 let role2 = StructRole2::Heading(tag.level());
@@ -1188,7 +1194,7 @@ impl TagTree {
         }
 
         let mut struct_elem = struct_elems.indirect(root_ref).start::<StructElement>();
-        struct_elem.kind(StructRole::Document);
+        write_kind_compat(sc, &mut struct_elem, StructRole2::Document);
         struct_elem.parent(struct_tree_ref);
         if let Some(lang) = &self.lang {
             if sc.serialize_settings().pdf_version() >= PdfVersion::Pdf14 {
@@ -1321,4 +1327,78 @@ pub enum ArtifactAttachment {
     Top,
     Right,
     Bottom,
+}
+
+#[cfg(test)]
+mod pdf20_namespace_tests {
+    use super::{ContentTag, Tag, TagGroup, TagTree};
+    use crate::configure::{ConfigurationBuilder, PdfVersion};
+    use crate::{Document, SerializeSettings};
+
+    fn tagged_title(version: PdfVersion) -> String {
+        let settings = SerializeSettings {
+            pretty: true,
+            compress_content_streams: false,
+            enable_tagging: true,
+            configuration: ConfigurationBuilder::new().with_version(version).finish().unwrap(),
+            ..SerializeSettings::default()
+        };
+        let mut document = Document::new_with(settings);
+        let mut tree = TagTree::new().with_lang(Some("en-US".into()));
+        let mut page = document.start_page();
+        let mut surface = page.surface();
+        let id = surface.start_tagged(ContentTag::Other);
+        surface.end_tagged();
+        let paragraph_id = surface.start_tagged(ContentTag::Other);
+        surface.end_tagged();
+        surface.finish();
+        page.finish();
+        let mut title = TagGroup::new(Tag::Title);
+        title.push(id);
+        tree.push(title);
+        let mut paragraph = TagGroup::new(Tag::P);
+        paragraph.push(paragraph_id);
+        tree.push(paragraph);
+        document.set_tag_tree(tree);
+        String::from_utf8_lossy(&document.finish().unwrap()).into_owned()
+    }
+
+    fn element<'a>(pdf: &'a str, role: &str) -> &'a str {
+        pdf.split("endobj")
+            .find(|object| object.contains("/Type /StructElem")
+                && object.lines().any(|line| line.trim() == format!("/S /{role}")))
+            .unwrap_or_else(|| panic!("missing structure element {role}"))
+    }
+
+    fn namespace_reference(element: &str) -> &str {
+        element.lines().find_map(|line| line.trim().strip_prefix("/NS "))
+            .expect("PDF 2.0 structure element must name its namespace")
+    }
+
+    #[test]
+    fn pdf20_document_and_title_use_standard_namespace() {
+        let pdf = tagged_title(PdfVersion::Pdf20);
+        assert!(pdf.starts_with("%PDF-2.0"));
+        let document_ns = namespace_reference(element(&pdf, "Document"));
+        assert_eq!(document_ns, namespace_reference(element(&pdf, "Title")));
+        assert_eq!(document_ns, namespace_reference(element(&pdf, "P")));
+        let namespace_id = document_ns.strip_suffix(" 0 R").unwrap();
+        let namespace_object = pdf.split("endobj")
+            .find(|object| object.lines().any(|line| line == format!("{namespace_id} 0 obj")))
+            .expect("referenced namespace object must exist");
+        assert!(namespace_object.contains("http://iso.org/pdf2/ssn"));
+        assert!(!namespace_object.contains("https://www.iso.org/pdf2/ssn"));
+        assert!(pdf.contains("/Namespaces ["));
+        assert!(!pdf.contains("pdfuaid:part"), "tagged PDF 2.0 must not claim PDF/UA conformance");
+    }
+
+    #[test]
+    fn pdf17_title_keeps_legacy_role_map_without_pdf20_namespace() {
+        let pdf = tagged_title(PdfVersion::Pdf17);
+        assert!(pdf.starts_with("%PDF-1.7"));
+        assert!(!element(&pdf, "Document").contains("/NS "));
+        assert!(!element(&pdf, "Title").contains("/NS "));
+        assert!(pdf.contains("/Title /P"));
+        assert!(!pdf.contains("/Namespaces"));
+    }
 }
