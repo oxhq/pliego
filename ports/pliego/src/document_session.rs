@@ -6645,8 +6645,19 @@ document.fonts.ready.then(() => {
         )?
         .prepare_capture_candidate()?
         .capture()?;
-        let ordinary = capture.render_pdf()?;
-        assert!(ordinary.starts_with(b"%PDF-1.7"));
+        let rejects_visual_target = matches!(case.as_str(), "link-empty-href" | "link-fragment");
+        let ordinary_result = capture.render_pdf();
+        let ordinary_rejection = if rejects_visual_target {
+            let error = ordinary_result.as_ref().expect_err("file URL targets must remain disallowed in ordinary PDF");
+            assert_eq!(error.code, "DOCUMENT_PDF_GENERATION_FAILED");
+            assert!(error.message.contains("disallowed target: file:"));
+            Some((error.code.to_owned(), error.message.clone()))
+        } else { None };
+        let ordinary = if rejects_visual_target { None } else {
+            let pdf = ordinary_result?;
+            assert!(pdf.starts_with(b"%PDF-1.7"));
+            Some(pdf)
+        };
         let semantic_pdf = capture.render_pdf_ua2_with_author_semantics();
         let write_new = |suffix: &str, bytes: &[u8]| {
             let mut file = fs::OpenOptions::new()
@@ -6694,7 +6705,10 @@ document.fonts.ready.then(() => {
             }
             write_new("business-source.json",&serde_json::to_vec_pretty(&rows).unwrap());
         }
-        write_new("ordinary.pdf", &ordinary);
+        if let Some(pdf) = &ordinary { write_new("ordinary.pdf", pdf); }
+        if let Some((code,message)) = &ordinary_rejection {
+            write_new("ordinary-rejection.json", &serde_json::to_vec_pretty(&serde_json::json!({"code":code,"message":message})).unwrap());
+        }
         write_new(
             "layout.json",
             &serde_json::to_vec_pretty(&capture.layout_debug).unwrap(),
@@ -6898,11 +6912,14 @@ document.fonts.ready.then(() => {
                 write_new("rejection.txt", format!("{}", error.message).as_bytes());
             },
         }
-        assert_eq!(
-            ordinary,
-            capture.render_pdf()?,
-            "tagged attempt must not mutate retained ordinary capture"
-        );
+        if let Some(pdf) = ordinary {
+            assert_eq!(pdf, capture.render_pdf()?, "tagged attempt must not mutate retained ordinary capture");
+        } else {
+            let error=capture.render_pdf().expect_err("semantic rejection must not enable a disallowed ordinary target");
+            let (code,message)=ordinary_rejection.unwrap();
+            assert_eq!(error.code,code);
+            assert_eq!(error.message,message);
+        }
         Ok(())
     }
 
