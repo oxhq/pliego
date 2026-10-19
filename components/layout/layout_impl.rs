@@ -437,6 +437,7 @@ impl Layout for LayoutThread {
         let mut font_capture = LayoutDebugFontCapture::default();
         let mut font_capture_warned = false;
         let mut unsupported_list_counters = false;
+        let mut retained_source_spans = 0usize;
         let fragments = {
             let fragment_tree = self.fragment_tree.borrow();
             let mut rows = Vec::new();
@@ -536,7 +537,33 @@ impl Layout for LayoutThread {
                                 // first shaping cluster owns the restored prefix as ActualText.
                                 restore_continuation_prefix(&mut glyphs, prefix_len);
                             }
+                            let logical_source_spans = if text_fragment.sources.len() == text_fragment.text_ranges.len()
+                                && text_fragment.sources.len() == text_fragment.glyphs.len()
+                                && text_fragment.sources.len() <= 16384
+                                && text_fragment.sources.first().is_some_and(|first|text_fragment.sources.iter().all(|source|source.inline_item_index==first.inline_item_index))
+                                && retained_source_spans.checked_add(text_fragment.sources.len()).is_some_and(|count|count<=262144)
+                                && text_fragment.sources.windows(2).any(|pair|
+                                    (pair[0].inline_item_index,pair[0].shaping_result_index) !=
+                                    (pair[1].inline_item_index,pair[1].shaping_result_index))
+                            {
+                                retained_source_spans += text_fragment.sources.len();
+                                let spans = text_fragment.sources.iter().zip(&text_fragment.text_ranges)
+                                    .map(|(source,range)| LayoutDebugTextSourceOrder {
+                                        inline_item_index:source.inline_item_index,
+                                        shaping_result_index:source.shaping_result_index,
+                                        source_start:range.start,source_end:range.end,
+                                    }).collect::<Vec<_>>();
+                                let valid = spans.iter().all(|span| span.source_start < span.source_end &&
+                                    text_fragment.text_content.get(span.source_start..span.source_end).is_some()) &&
+                                    spans.windows(2).all(|pair| {
+                                        let a=pair[0];let b=pair[1];
+                                        a.inline_item_index == b.inline_item_index &&
+                                        a.shaping_result_index <= b.shaping_result_index && a.source_end <= b.source_start
+                                    });
+                                if valid { spans } else { Vec::new() }
+                            } else { Vec::new() };
                             Some(LayoutDebugTextRun {
+                                logical_source_spans,
                                 list_marker_style: matches!(text_fragment.base.style().pseudo(), Some(PseudoElement::Marker))
                                     .then(|| {
                                         let style=text_fragment.base.style();

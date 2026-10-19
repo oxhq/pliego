@@ -667,6 +667,9 @@ pub struct LayoutDebugTextRun {
     /// Source-authoritative logical order, absent when retention is ambiguous.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_source_order: Option<LayoutDebugTextSourceOrder>,
+    /// Exact ordered shaping-source spans for merged multi-shaping text only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logical_source_spans: Vec<LayoutDebugTextSourceOrder>,
     /// Text retained after layout whitespace processing and text transformation.
     pub text: String,
     /// Stable content-derived identity for the exact face and variations used by this run.

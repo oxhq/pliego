@@ -1624,6 +1624,8 @@ fn bind_author_semantics(
     let mut repeated = Vec::new();
     let mut artifacts = Vec::new();
     let mut operation_count = 0usize;
+    let mut source_span_count = 0usize;
+    let mut source_ends = HashMap::new();
     for (page_index, (page, ledger)) in scene.pages.iter().zip(sequences).enumerate() {
         if page.operations.len() != ledger.len() || link_tags[page_index].len() != ledger.len() {
             return Err(SemanticError("semantic operation ledger mismatch"));
@@ -1708,12 +1710,31 @@ fn bind_author_semantics(
                     if let Some(style) = &run.list_marker_style {
                         ("marker", run.logical_source_order, Some(style.clone()))
                     } else {
-                        let order = run.logical_source_order.ok_or(SemanticError(
-                            "semantic text has no logical source authority",
-                        ))?;
+                        let (order,last) = if run.logical_source_spans.is_empty() {
+                            let order=run.logical_source_order.ok_or(SemanticError("semantic text has no logical source authority"))?;
+                            (order,order)
+                        } else {
+                            if run.logical_source_order.is_some() || !(2..=16384).contains(&run.logical_source_spans.len()) {
+                                return Err(SemanticError("mixed or oversized semantic source authority"));
+                            }
+                            source_span_count=source_span_count.checked_add(run.logical_source_spans.len())
+                                .filter(|count|*count<=262144).ok_or(SemanticError("semantic source span budget"))?;
+                            if run.logical_source_spans.iter().any(|span|span.source_start>=span.source_end || span.inline_item_index != run.logical_source_spans[0].inline_item_index) ||
+                                !run.logical_source_spans.windows(2).all(|pair|source_span_precedes(pair[0],pair[1])) {
+                                return Err(SemanticError("invalid semantic source span order"));
+                            }
+                            let retained_bytes=run.logical_source_spans.iter().try_fold(0usize,|sum,span|sum.checked_add(span.source_end-span.source_start))
+                                .ok_or(SemanticError("semantic source span budget"))?;
+                            let prefix_bytes=run.text.len().checked_sub(retained_bytes).ok_or(SemanticError("semantic source span text coverage"))?;
+                            if run.text.get(..prefix_bytes).is_none_or(|prefix| !prefix.chars().all(char::is_whitespace)) {
+                                return Err(SemanticError("semantic source span text coverage"));
+                            }
+                            (*run.logical_source_spans.first().unwrap(),*run.logical_source_spans.last().unwrap())
+                        };
                         if order.source_start >= order.source_end {
                             return Err(SemanticError("invalid semantic text source range"));
                         }
+                        source_ends.insert(reference,last);
                         ("text", Some(order), None)
                     }
                 },
@@ -1814,10 +1835,8 @@ fn bind_author_semantics(
                     content.sort_by_key(|(order, ..)| *order);
                     for pair in content.windows(2) {
                         if let (Some(a), Some(b)) = (pair[0].0, pair[1].0) {
-                            if a.inline_item_index == b.inline_item_index
-                                && a.shaping_result_index == b.shaping_result_index
-                                && a.source_end > b.source_start
-                            {
+                            let end=source_ends.get(&pair[0].1).copied().unwrap_or(a);
+                            if !source_span_precedes(end,b) {
                                 return Err(SemanticError("overlapping semantic source ranges"));
                             }
                         }
@@ -3912,6 +3931,12 @@ impl CaptureColor {
     }
 }
 
+fn source_span_precedes(a: RetainedLogicalTextOrder, b: RetainedLogicalTextOrder) -> bool {
+    if a.inline_item_index == b.inline_item_index {
+        a.shaping_result_index <= b.shaping_result_index && a.source_end <= b.source_start
+    } else { a.inline_item_index < b.inline_item_index }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(deny_unknown_fields)]
 struct RetainedLogicalTextOrder {
@@ -3928,6 +3953,8 @@ struct CaptureTextRun {
     list_marker_style: Option<String>,
     #[serde(default)]
     logical_source_order: Option<RetainedLogicalTextOrder>,
+    #[serde(default)]
+    logical_source_spans: Vec<RetainedLogicalTextOrder>,
     text: String,
     font_instance_id: Option<String>,
     font_identifier: serde_json::Value,
@@ -4728,6 +4755,84 @@ mod tests {
             "nodes": [{"id": 0, "role": "heading", "level": 1, "fragment_tags": [7]}]
         });
         layout
+    }
+
+    fn multi_source_semantic_layout() -> serde_json::Value {
+        let mut layout=semantic_text_layout();
+        let run=&mut layout["fragments"][0]["text_run"];
+        run.as_object_mut().unwrap().remove("logical_source_order");
+        run["text"]=serde_json::json!("AB");
+        run["glyphs"][0]["text_range"]=serde_json::json!({"start":0,"end":2});
+        run["logical_source_spans"]=serde_json::json!([
+            {"inline_item_index":0,"shaping_result_index":0,"source_start":0,"source_end":1},
+            {"inline_item_index":0,"shaping_result_index":1,"source_start":1,"source_end":2}
+        ]);
+        layout
+    }
+
+    #[test]
+    fn author_semantics_multi_shaping_authority_preserves_ordinary_scene() {
+        let layout=multi_source_semantic_layout();
+        let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
+        assert!(capture.document_semantics.as_ref().unwrap().is_ok());
+        let mut legacy=layout.clone();
+        legacy["fragments"][0]["text_run"].as_object_mut().unwrap().remove("logical_source_spans");
+        let unbound=capture_document_scene(&serde_json::to_vec(&legacy).unwrap(), |_|None).unwrap();
+        assert!(unbound.document_semantics.as_ref().unwrap().is_err());
+        assert_eq!(capture.scene.normalized_json().unwrap(),unbound.scene.normalized_json().unwrap());
+    }
+
+    #[test]
+    fn author_semantics_multi_shaping_orders_reversed_paint_by_exact_spans() {
+        let mut layout=multi_source_semantic_layout();
+        let mut later=layout["fragments"][0].clone();later["paint_fragment_id"]=serde_json::json!(1);
+        later["text_run"]["logical_source_spans"][0]["shaping_result_index"]=serde_json::json!(2);
+        later["text_run"]["logical_source_spans"][1]["shaping_result_index"]=serde_json::json!(3);
+        later["text_run"]["logical_source_spans"][0]["source_start"]=serde_json::json!(2);
+        later["text_run"]["logical_source_spans"][0]["source_end"]=serde_json::json!(3);
+        later["text_run"]["logical_source_spans"][1]["source_start"]=serde_json::json!(3);
+        later["text_run"]["logical_source_spans"][1]["source_end"]=serde_json::json!(4);
+        layout["fragments"].as_array_mut().unwrap().insert(0,later);
+        layout["paint_events"][0]["fragment_id"]=serde_json::json!(1);
+        let mut event=layout["paint_events"][0].clone();event["sequence"]=serde_json::json!(1);event["fragment_id"]=serde_json::json!(0);
+        layout["paint_events"].as_array_mut().unwrap().push(event);
+        let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
+        let semantics=capture.document_semantics.unwrap().unwrap();
+        assert_eq!(semantics.nodes[0].content().map(|r|r.operation_index).collect::<Vec<_>>(),vec![1,0]);
+    }
+
+    #[test]
+    fn author_semantics_multi_shaping_rejects_conflicts_and_interleaving() {
+        for mutation in ["mixed","cross-inline","backwards","higher-shape-overlap","empty","coverage","interleaving","cross-operation-overlap"] {
+            let mut layout=multi_source_semantic_layout();
+            match mutation {
+                "mixed"=>layout["fragments"][0]["text_run"]["logical_source_order"]=serde_json::json!({"inline_item_index":0,"shaping_result_index":9,"source_start":0,"source_end":1}),
+                "cross-inline"=>layout["fragments"][0]["text_run"]["logical_source_spans"][1]["inline_item_index"]=serde_json::json!(1),
+                "backwards"=>{layout["fragments"][0]["text_run"]["logical_source_spans"][1]["shaping_result_index"]=serde_json::json!(0);layout["fragments"][0]["text_run"]["logical_source_spans"][1]["source_start"]=serde_json::json!(0);},
+                "higher-shape-overlap"=>{
+                    layout["fragments"][0]["text_run"]["text"]=serde_json::json!("ABC");
+                    layout["fragments"][0]["text_run"]["glyphs"][0]["text_range"]=serde_json::json!({"start":0,"end":3});
+                    layout["fragments"][0]["text_run"]["logical_source_spans"][0]["source_end"]=serde_json::json!(2);
+                },
+                "empty"=>layout["fragments"][0]["text_run"]["logical_source_spans"][1]["source_end"]=serde_json::json!(1),
+                "coverage"=>layout["fragments"][0]["text_run"]["logical_source_spans"][1]["source_end"]=serde_json::json!(3),
+                "interleaving"|"cross-operation-overlap"=>{
+                    let mut later=layout["fragments"][0].clone();later["paint_fragment_id"]=serde_json::json!(1);
+                    later["text_run"]["logical_source_spans"][0]["shaping_result_index"]=serde_json::json!(1);
+                    later["text_run"]["logical_source_spans"][1]["shaping_result_index"]=serde_json::json!(2);
+                    if mutation == "cross-operation-overlap" {
+                        later["text_run"]["logical_source_spans"][0]["shaping_result_index"]=serde_json::json!(2);
+                        later["text_run"]["logical_source_spans"][1]["shaping_result_index"]=serde_json::json!(3);
+                    }
+                    layout["fragments"].as_array_mut().unwrap().push(later);
+                    let mut event=layout["paint_events"][0].clone();event["sequence"]=serde_json::json!(1);event["fragment_id"]=serde_json::json!(1);
+                    layout["paint_events"].as_array_mut().unwrap().push(event);
+                },
+                _=>unreachable!(),
+            }
+            let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(), |_|None).unwrap();
+            assert!(capture.document_semantics.unwrap().is_err(),"{mutation}");
+        }
     }
 
     #[test]
