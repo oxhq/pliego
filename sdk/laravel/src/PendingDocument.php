@@ -41,6 +41,8 @@ final class PendingDocument
 
     private ?array $profile;
 
+    private string $entrypoint;
+
     /**
      * @param  array<string, mixed>  $data
      */
@@ -59,6 +61,15 @@ final class PendingDocument
         $this->pageSize = $defaults->pageSize;
         $this->pageMargins = $defaults->pageMargins;
         $this->profile = $defaults->profile;
+        $this->entrypoint = $defaults->entrypoint;
+    }
+
+    public function entrypoint(string $path): self
+    {
+        \Pliego\Php\Internal\Api2InputJob::validateEntrypoint($path);
+        $this->entrypoint = $path;
+
+        return $this;
     }
 
     public function pdfUa2(): self
@@ -142,6 +153,7 @@ final class PendingDocument
                 hostWallMilliseconds: $this->defaults->hostWallMilliseconds,
                 diagnosticsRetention: $this->defaults->diagnosticsRetention,
                 profile: $this->profile,
+                entrypoint: $this->entrypoint,
             ),
             $this->assets,
             bridgeContext: [

@@ -82,6 +82,9 @@ final class CliRenderer
             'cleanup' => 0,
         ];
         $options ??= new RenderOptions();
+        if ($options->entrypoint !== 'document.html') {
+            throw new InvalidArgumentException('API 1 cannot select an input entrypoint; use DocumentEngine API 2');
+        }
         if ($options->profile !== null) {
             throw new InvalidArgumentException('API 1 cannot render a selected conformance profile; use DocumentEngine API 2');
         }

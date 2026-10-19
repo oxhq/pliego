@@ -141,7 +141,7 @@ final class DocumentEngine
 
         try {
             $stagingStartedAt = hrtime(true);
-            $inputJob = Api2InputJob::stage($jobPath, $html, $assets);
+            $inputJob = Api2InputJob::stage($jobPath, $html, $assets, $options->entrypoint);
             $request = $this->buildRequest($inputJob, $options);
             $requestBytes = CanonicalJson::encodeFrame($request, 'render request');
             if (strlen($requestBytes) > self::REQUEST_MAX_BYTES) {
@@ -345,7 +345,7 @@ final class DocumentEngine
             'api' => 2,
             'profile' => $options->profile,
             'input' => [
-                'entrypoint' => 'document.html',
+                'entrypoint' => $inputJob->entrypoint,
                 'manifest' => $inputJob->manifestDescriptor,
             ],
             'environment' => [

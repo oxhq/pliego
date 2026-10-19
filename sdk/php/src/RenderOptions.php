@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Pliego\Php;
 
 use InvalidArgumentException;
+use Pliego\Php\Internal\Api2InputJob;
 
 /** Options for one deterministic, one-shot document render. */
 final readonly class RenderOptions
 {
+    /** Portable path of the supplied HTML inside the API 2 input closure. */
+    public string $entrypoint;
     public const PDFUA2_2024 = ['schema' => 'pliego.profile.pdfua2-2024', 'version' => 1];
 
     /** @var array{schema: string, version: int}|null */
@@ -48,7 +51,10 @@ final readonly class RenderOptions
         int $hostWallMilliseconds = 60_000,
         string $diagnosticsRetention = 'always',
         ?array $profile = null,
+        string $entrypoint = 'document.html',
     ) {
+        Api2InputJob::validateEntrypoint($entrypoint);
+        $this->entrypoint = $entrypoint;
         if ($profile !== null && $profile !== self::PDFUA2_2024) {
             throw new InvalidArgumentException('profile must be null or the exact PDF/UA-2:2024 profile reference');
         }

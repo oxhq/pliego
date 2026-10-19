@@ -35,13 +35,15 @@ final readonly class Api2InputJob
         public string $manifestPath,
         public array $manifestDescriptor,
         public array $entries,
+        public string $entrypoint,
     ) {}
 
     /**
      * @param array<array-key, string|InputAsset> $assets
      */
-    public static function stage(string $outerJobPath, string $html, array $assets): self
+    public static function stage(string $outerJobPath, string $html, array $assets, string $entrypoint = 'document.html'): self
     {
+        self::validateEntrypoint($entrypoint);
         if (preg_match('//u', $html) !== 1) {
             throw new InvalidArgumentException('HTML must be valid UTF-8 for text/html;charset=utf-8');
         }
@@ -55,7 +57,7 @@ final readonly class Api2InputJob
         }
 
         $specifications = [[
-            'path' => 'document.html',
+            'path' => $entrypoint,
             'source' => null,
             'media_type' => 'text/html;charset=utf-8',
         ]];
@@ -156,7 +158,13 @@ final readonly class Api2InputJob
                 'bytes' => strlen($manifestBytes),
             ],
             $entries,
+            $entrypoint,
         );
+    }
+
+    public static function validateEntrypoint(string $entrypoint): void
+    {
+        self::validatePortablePath($entrypoint);
     }
 
     /** @internal Shared exclusive owner-private root for native render and preview jobs. */
