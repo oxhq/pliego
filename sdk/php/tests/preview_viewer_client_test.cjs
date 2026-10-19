@@ -77,8 +77,9 @@ function fixture(script, originalConfig, options = {}) {
     dispatch(event) { this.listeners.get(event)?.(); },
   });
   const controls = Object.fromEntries([
-    'page-picker', 'previous-page', 'next-page', 'zoom', 'status', 'resolution-status',
+    'page-picker', 'previous-page', 'next-page', 'zoom', 'status', 'resolution-status', 'retry-native-detail',
   ].map(id => [id, element()]));
+  controls['retry-native-detail'].hidden = true;
   const images = Array.from({length: count}, (_, i) => ({src: `data:base-${i + 1}`, className: 'source-scale-1'}));
   const pageNodes = images.map((image, i) => ({
     ...element(),
@@ -200,6 +201,7 @@ async function main() {
   assert.ok(script, 'native viewer script missing');
   const originalConfig = JSON.parse(/const config = (.*);/.exec(script)[1]);
   assert.ok(originalConfig?.endpoint, 'native endpoint configuration missing');
+  assert.match(html, /<button id="retry-native-detail" type="button" hidden>Retry native detail<\/button>/);
   assert.match(html, /\.sheet\{position:relative;overflow:hidden;/);
   for (const [scale, width, height] of [[1, 2, 3], [2, 3, 5], [3, 5, 8]]) {
     const selector = `#sheet-1 .source-scale-${scale}{width:calc(${width}px / ${scale} * var(--zoom));height:calc(${height}px / ${scale} * var(--zoom))}`;
@@ -215,6 +217,60 @@ async function main() {
     }
   }
   const create = options => fixture(script, originalConfig, options);
+
+  let unavailable = true;
+  const retried = create({transform() { if (unavailable) throw new Error('temporary native detail outage'); }});
+  const retry = retried.controls['retry-native-detail'];
+  assert.ok(retry.hidden, 'retry action shown without an error');
+  retried.go(3);
+  retried.setZoom(2.5);
+  await settle(retried);
+  assert.equal(retried.requests.length, 1, 'failed detail retried automatically');
+  assert.equal(retried.images[2].src, 'data:base-3');
+  assert.ok(!retry.hidden, 'detail failure does not offer retry');
+  unavailable = false;
+  retry.dispatch('click');
+  retry.dispatch('click');
+  assert.ok(retry.hidden, 'retry action remains available during the request');
+  await settle(retried);
+  assert.equal(retried.requests.length, 2, 'retry duplicated or omitted the current detail request');
+  assert.equal(retried.requests[1].url.href, retried.requests[0].url.href, 'retry changed generation, page or scale');
+  assert.equal(retried.controls['page-picker'].value, '3', 'retry moved to another page');
+  assert.equal(retried.controls.zoom.value, '2.5', 'retry changed zoom');
+  assert.ok(retried.classes.has('zoom-250'));
+  assert.equal(retried.images[2].className, 'source-scale-3');
+  assert.match(retried.images[2].src, /^blob:/);
+  assert.ok(retry.hidden, 'successful retry still offers an error action');
+  assert.match(retried.controls['resolution-status'].textContent, /288 DPI/);
+  retried.setZoom(1);
+  retry.dispatch('click');
+  assert.equal(retried.requests.length, 2, 'base preview accepted a detail retry');
+
+  let prefetchOutage = true;
+  const prefetched = create({hold: true, transform(result) {
+    if (prefetchOutage && result.page === 3) throw new Error('temporary current-page outage');
+  }});
+  prefetched.go(3);
+  prefetched.scroll([3, 4]);
+  prefetched.setZoom(2);
+  await until(() => prefetched.requests.length === 2, 'visible-page prefetch did not start after current-page failure');
+  assert.equal(prefetched.context.state.pending.page, 4);
+  assert.ok(!prefetched.controls['retry-native-detail'].hidden);
+  prefetchOutage = false;
+  prefetched.controls['retry-native-detail'].dispatch('click');
+  assert.ok(prefetched.requests[1].options.signal.aborted, 'retry did not supersede neighboring-page prefetch');
+  assert.equal(prefetched.requests.length, 2, 'retry bypassed the single pending request');
+  prefetched.requests[1].resolve();
+  await until(() => prefetched.requests.length === 3, 'retry did not resume the current page after aborted prefetch');
+  assert.equal(prefetched.requests[2].url.href, prefetched.requests[0].url.href);
+  assert.equal(prefetched.images[3].src, 'data:base-4', 'stale prefetch changed a page after retry');
+  prefetched.requests[2].resolve();
+  await settle(prefetched);
+  assert.equal(prefetched.requests.length, 3, 'retry restarted an unbounded prefetch queue');
+  assert.equal(prefetched.controls['page-picker'].value, '3');
+  assert.equal(prefetched.controls.zoom.value, '2');
+  assert.equal(prefetched.images[2].className, 'source-scale-2');
+  assert.ok(prefetched.controls['retry-native-detail'].hidden);
 
   const viewer = create();
   assert.equal(viewer.requests.length, 0, 'eager native request at base zoom');

@@ -145,6 +145,7 @@ CSS;
   const zoom = document.getElementById('zoom');
   const status = document.getElementById('status');
   const detail = document.getElementById('resolution-status');
+  const retry = document.getElementById('retry-native-detail');
   const images = pages.map(page => page.querySelector('img'));
   const baseImages = images.map(image => image.src);
   const scales = config ? [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4] : [0.5, 0.75, 1];
@@ -258,6 +259,7 @@ CSS;
     const active = () => !suspended && pending === request && generation === request.generation && sourceScale === scale && demand().includes(page) && !request.controller.signal.aborted;
     pending = request;
     attempted.add(key);
+    if (page === current) retry.hidden = true;
     if (page === current) detail.textContent = `Loading native detail for page ${page} (${scale * 96} DPI)…`;
     let entry = null;
     let probe = null;
@@ -284,7 +286,10 @@ CSS;
       assignImage(page - 1, entry);
       if (page === current) describe();
     } catch (error) {
-      if (active() && error.name !== 'AbortError' && page === current) detail.textContent = `Native detail unavailable for page ${page}. The base preview is still available; change zoom or page to retry.`;
+      if (active() && error.name !== 'AbortError' && page === current) {
+        retry.hidden = false;
+        detail.textContent = `Native detail unavailable for page ${page}. The base preview is still available. Use Retry native detail to try again at this page and zoom.`;
+      }
     } finally {
       if (probe) probe.src = '';
       if (entry && !entry.ready && cache.get(key) === entry) remove(key);
@@ -296,6 +301,7 @@ CSS;
   };
   const refresh = (invalidate = true) => {
     if (suspended) return;
+    retry.hidden = true;
     if (invalidate || (pending && (!demand().includes(pending.page) || pending.scale !== sourceScale))) {
       generation++;
       if (pending) pending.controller.abort();
@@ -319,6 +325,17 @@ CSS;
   previous.addEventListener('click', () => navigate(current - 1));
   next.addEventListener('click', () => navigate(current + 1));
   picker.addEventListener('change', () => navigate(Number(picker.value)));
+  retry.addEventListener('click', () => {
+    if (!config || retry.hidden || suspended || sourceScale === 1) return;
+    retry.hidden = true;
+    attempted.delete(keyFor(current));
+    if (pending) {
+      generation++;
+      pending.controller.abort();
+    }
+    describe();
+    void pump();
+  });
   zoom.addEventListener('change', () => {
     const scale = Number(zoom.value);
     if (scales.includes(scale)) {
@@ -381,7 +398,7 @@ JS;
         $resolutionStatus = $native ? 'Base native preview: 96 DPI. Native detail loads on demand up to 400%.' : 'Bitmap zoom uses the embedded 96 DPI preview, up to 100%.';
         $downloadLink = $downloadEndpoint === null ? '' : '<p><a href="'.$escape($downloadEndpoint).'">Download original PDF</a></p>';
 
-        $html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'.$escape($policy).'"><meta name="referrer" content="no-referrer"><title>'.$safeTitle.'</title><style nonce="'.$nonce.'">'.$style."\n".$geometryCss.'</style></head><body><header><h1>'.$safeTitle.'</h1><nav class="controls" aria-label="Preview controls"><button id="previous-page" type="button">Previous page</button><label for="page-picker">Page</label><select id="page-picker">'.implode('', $options).'</select><button id="next-page" type="button">Next page</button><label for="zoom">Zoom</label><select id="zoom">'.$zoomOptions.'</select><span id="status" role="status" aria-live="polite">Page 1 of '.$count.'</span></nav>'.$downloadLink.'<p id="resolution-status" role="status" aria-live="polite">'.$resolutionStatus.'</p><p>Native page images. Viewing does not approve this document. Images do not provide selectable or accessible document text.</p><noscript><p>All pages are shown below. Page controls require JavaScript.</p></noscript></header><main>'.implode('', $sheets).'</main><script nonce="'.$nonce.'">'.$script.'</script></body></html>';
+        $html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'.$escape($policy).'"><meta name="referrer" content="no-referrer"><title>'.$safeTitle.'</title><style nonce="'.$nonce.'">'.$style."\n".$geometryCss.'</style></head><body><header><h1>'.$safeTitle.'</h1><nav class="controls" aria-label="Preview controls"><button id="previous-page" type="button">Previous page</button><label for="page-picker">Page</label><select id="page-picker">'.implode('', $options).'</select><button id="next-page" type="button">Next page</button><label for="zoom">Zoom</label><select id="zoom">'.$zoomOptions.'</select><span id="status" role="status" aria-live="polite">Page 1 of '.$count.'</span><button id="retry-native-detail" type="button" hidden>Retry native detail</button></nav>'.$downloadLink.'<p id="resolution-status" role="status" aria-live="polite">'.$resolutionStatus.'</p><p>Native page images. Viewing does not approve this document. Images do not provide selectable or accessible document text.</p><noscript><p>All pages are shown below. Page controls require JavaScript.</p></noscript></header><main>'.implode('', $sheets).'</main><script nonce="'.$nonce.'">'.$script.'</script></body></html>';
         // Per-page base64 padding plus bounded navigation/link/style overhead.
         $maximum = 4 * intdiv($total + 2, 3) + 4 * $count + 16 * 1024 * 1024;
         if (strlen($html) > $maximum) {
