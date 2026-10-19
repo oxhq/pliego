@@ -675,6 +675,8 @@ mod tests {
         assert!(parse_resolution_request(&mut duplicate.as_bytes()).is_err());
     }
 
+    const READER_SCENE: &[u8] = b"{\"semantic_layer\":null}";
+
     fn manifest() -> Manifest {
         Manifest {
             schema: "pliego.bundle-manifest".into(),
@@ -689,8 +691,8 @@ mod tests {
                 Descriptor {
                     path: "scene.json".into(),
                     media_type: SCENE_MEDIA.into(),
-                    sha256: digest(b"scene"),
-                    bytes: 5,
+                    sha256: digest(READER_SCENE),
+                    bytes: READER_SCENE.len() as u64,
                 },
             ],
         }
@@ -755,12 +757,14 @@ mod tests {
         bundle.push(b'\n');
         fs::write(path.join("bundle.json"), &bundle).unwrap();
         fs::write(path.join("document.pdf"), b"pdf").unwrap();
-        fs::write(path.join("scene.json"), b"scene").unwrap();
+        fs::write(path.join("scene.json"), READER_SCENE).unwrap();
         let address = digest(&bundle);
         assert!(load_bundle(&directory, &address).is_ok());
-        fs::write(path.join("scene.json"), b"xxxxx").unwrap();
+        let mut tampered = READER_SCENE.to_vec();
+        tampered[0] = b' ';
+        fs::write(path.join("scene.json"), &tampered).unwrap();
         assert!(load_bundle(&directory, &address).is_err());
-        fs::write(path.join("scene.json"), b"scene").unwrap();
+        fs::write(path.join("scene.json"), READER_SCENE).unwrap();
         fs::write(path.join("extra"), b"extra").unwrap();
         assert!(load_bundle(&directory, &address).is_err());
         // Remove only the exact files this test created, never a recursive pathname.
