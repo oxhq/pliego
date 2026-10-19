@@ -1269,15 +1269,13 @@ fn retained_author_semantics(
                 .map(str::to_owned)
                 .collect();
             metadata_bytes += entry.headers.iter().map(String::len).sum::<usize>();
-            for (attribute, target) in [
-                ("rowspan", &mut entry.row_span),
-                ("colspan", &mut entry.col_span),
-            ] {
+            let mut spans = [entry.row_span, entry.col_span];
+            for (index, attribute) in ["rowspan", "colspan"].into_iter().enumerate() {
                 if let Some(value) = element.get_attribute_string_value(&LocalName::from(attribute))
                 {
                     match value.parse::<u32>() {
                         Ok(value) if value <= 16384 && (value > 0 || attribute == "rowspan") => {
-                            *target = value
+                            spans[index] = value
                         },
                         _ => {
                             result
@@ -1288,6 +1286,8 @@ fn retained_author_semantics(
                     }
                 }
             }
+            entry.row_span = spans[0];
+            entry.col_span = spans[1];
             if role == "table-header" {
                 match element
                     .get_attribute_string_value(&LocalName::from("scope"))
