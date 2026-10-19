@@ -10,7 +10,7 @@ This roadmap started from Pliego v0.1.1. The v0.2.x line established the control
 API 1 runtime for trusted, application-owned HTML. Pliego v0.3.0 then released the
 exact profile-null API 2 tuple while retaining API 1 as a temporary compatibility
 route. **v0.3.3 is the current recommended API 2 build**. Compatible maintenance
-continues on 0.3.x while 0.4 targets dependable business documents through API 2. GitHub
+continues on 0.3.x while 0.4 targets the unified scope below. GitHub
 Releases is authoritative for the latest exact version and publication status. The
 support and deployment boundary is documented in the
 [support profile](docs/pliego/support-profile.md).
@@ -23,6 +23,22 @@ retains three GitHub-hosted repeats and 900 timed PDFs that passed the shared
 correctness oracle, with version-locked dompdf and Browsershot adapter graphs.
 This is evidence for that fixture and environment, not a general production ranking
 or proof of real-document coverage.
+
+## Unified public 0.4 scope (2026-10-19)
+
+The intended public v0.4.0 release combines dependable business documents,
+the semantic document layer and one accessible profile, and the hardened operational
+support boundary. The former 0.4, 0.5 and 0.6 scopes remain three internal milestones
+below, with their original gates, issue IDs and evidence requirements intact. Historical
+0.5/0.6 labels identify those scopes; they no longer reserve separate public releases.
+No milestone is complete merely because this release scope is unified. All three must
+pass before public 0.4 promotion. By explicit project-owner decision on 2026-10-19, publication gates cover implementation
+and reproducible technical validation under project control. Third-party adoption,
+ongoing assistance, support and maintenance are continuing commitments, not milestone
+or publication blockers, including for 1.0. This changes release policy; it does not
+assert that any technical gate has passed. Independent reproducibility requires no
+external approval or operator. An independent assessment remains conditional on funding. Existing documents that still describe separate 0.5/0.6
+releases retain historical scope references and require reconciliation before publication.
 
 ## Versioning policy and intended release train
 
@@ -52,10 +68,10 @@ the upstream engine.
 | **0.2.x — compatible runtime and SDK fixes (released)** | Correct API 1 failure-evidence promotion and add the Laravel durable-storage handoff without inventing a new product milestone. | v0.2.1 and v0.2.2 shipped as backwards-compatible patches with focused package and consumer evidence. |
 | **0.3.0 — public API 2 base engine (released)** | Graduate the empty-contract executable foundation into one complete advertised profile-null tuple and make exact-tuple negotiation the preferred PHP/Laravel path. API 1 enters a documented deprecation period with a migration bridge. | Released with `--contract-probe`, canonical request/result transport, typed errors, artifact manifest, render identity, compatibility rules, goldens, package smoke tests, cross-platform conformance, deprecation behavior, and API 1 migration behavior. |
 | **0.3.x — API 2 maintenance (active; v0.3.3 recommended)** | Preserve the published base through backwards-compatible packaging, platform, documentation, and SDK fixes. | Compatible findings pass packaged and clean-consumer checks; new accepted capabilities follow the minor-release policy. |
-| **0.4.0 — dependable API 2 business documents** | Render, store, and retrieve representative invoices, long statements, and operational reports with supported links, paged tables, and bounded failures. | A frozen real-document corpus, reproducible application integration, comparison against the application's original PDF provider, actual API 2 failure tests, and four-platform packaged-consumer evidence pass. Independent adoption is not a release gate. |
-| **0.5.0 — semantic document layer and one accessible profile** | Make a canonical semantic `DocumentScene` the source of one precisely named tagged/accessible-PDF profile and its diagnostics. This is not a blanket claim of “PDF/UA support.” | OXH-339 selects the exact profile and validator versions; OXH-346 freezes its semantic/evidence contract; live capture, structure, pagination, tagged output, authoring diagnostics, validator results, and reader/assistive-technology evidence are independently reproducible from the advertised API 2 tuple. Independent adoption is not a release gate. |
-| **0.6.0 — hardened operational support boundary** | Make Pliego deployable and maintainable without project-author involvement: documented limits, supply-chain evidence, support diagnostics, repeated Servo synchronization, and correctness-first comparative reports. | The reviewed threat model, deployment/resource limits, signed and verifiable release assets, SBOM/notices/provenance, support bundle, security policy, repeated upstream-sync reports, packaged consumer, conformance matrix, and candidate-specific comparative reports are public and reproducible against exact tagged binaries. Independent adoption proceeds alongside this work and gates 1.0. |
-| **1.0.0 — stable supported contract** | Freeze only the runtime, protocol, semantic profile, SDK, compatibility, security-reporting, and maintenance commitments that real consumers and repeated releases have shown the project can preserve. | Every 1.0 gate below passes on immutable artifacts; API 2 and the semantic profile have representative external use; installation and updates are routine; multiple Servo syncs have completed; and no known required contract change remains. An unmet gate keeps Pliego on 0.x. |
+| **0.4.0 internal milestone A — dependable business documents (historical 0.4)** | Render, store, and retrieve representative invoices, long statements, and operational reports with supported links, paged tables, and bounded failures. | A frozen real-document corpus, reproducible application integration, comparison against the application's original PDF provider, actual API 2 failure tests, and four-platform packaged-consumer evidence pass. Independent adoption is not a release gate. |
+| **0.4.0 internal milestone B — semantic layer and accessible profile (historical 0.5)** | Make a canonical semantic `DocumentScene` the source of one precisely named tagged/accessible-PDF profile and its diagnostics. This is not a blanket claim of “PDF/UA support.” | OXH-339 selects the exact profile and validator versions; OXH-346 freezes its semantic/evidence contract; live capture, structure, pagination, tagged output, authoring diagnostics, validator results, and reader/assistive-technology evidence are independently reproducible from the advertised API 2 tuple. Independent adoption is not a release gate. |
+| **0.4.0 internal milestone C — operational support boundary (historical 0.6)** | Make Pliego deployable and maintainable without project-author involvement: documented limits, supply-chain evidence, support diagnostics, a bounded Servo-sync rehearsal and documented procedure, and correctness-first comparative reports. | The reviewed threat model, deployment/resource limits, signed and verifiable release assets, SBOM/notices/provenance, support bundle, security policy, a bounded upstream-sync report, packaged consumer, conformance matrix, and candidate-specific comparative reports are public and reproducible against exact tagged binaries. Independent adoption proceeds as a continuing commitment. |
+| **1.0.0 — stable supported contract** | Freeze only the runtime, protocol, semantic profile, SDK, compatibility, security-reporting, and maintenance commitments that real consumers and repeated releases have shown the project can preserve. | Every 1.0 gate below passes on immutable artifacts; API 2 and the semantic profile have representative reproducible consumer proof; installation and updates are routine; a bounded Servo-sync rehearsal has passed; and no known required contract change remains. An unmet gate keeps Pliego on 0.x. |
 
 Package reduction, code hygiene, dependency security, benchmark infrastructure, and
 Servo synchronization are continuous evidence tracks. They do not reserve product
@@ -63,10 +79,10 @@ version numbers. A compatible result may ship in a patch release with real fixes
 public behavior change follows the minor-release rule above.
 
 The installed base was small enough to release API 2 without waiting for broad API 1
-adoption. That release is now complete. The 0.4 and 0.5 engineering gates use
+adoption. That release is now complete. The business-document and semantic internal gates use
 representative application code and documents, including integrations operated by
-the project. Independent adoption follows the semantic/accessibility release; its
-three-application evidence target gates 1.0, not 0.4 or 0.5. API 1 remains only as
+the project. Independent adoption is a continuing commitment; its
+three-application evidence target is a continuing adoption objective, not a publication gate. API 1 remains only as
 an explicit transition and rollback boundary. A later pre-1.0 minor may remove it
 after packaged migration proof; removal is not
 conditioned on reaching an arbitrary consumer count.
@@ -219,9 +235,9 @@ Done means:
   before/after deltas instead of treating fewer source files as proof;
 - Clippy, Tidy, checked-release `-D warnings`, dependency/security audits, and supported
   packages stay green;
-- upstream-sync rehearsals are repeated before deep semantic work and before each
-  support-boundary release, preserving upstream topology unless a reviewed merge
-  justifies a change;
+- a bounded upstream-sync rehearsal validates the documented procedure, conflict
+  handling and retained patches before operational closure, preserving upstream topology
+  unless a reviewed merge justifies a change; continued synchronization is maintenance;
 - tagged Pliego, operating-system image, dependencies, fonts, fixtures, commands, and
   resource limits are pinned for every benchmark report;
 - dompdf and Browsershot adapters run only eligible equivalent fixtures, include all
@@ -233,7 +249,7 @@ The current methodology and honest evidence boundary are in the
 [benchmark guide](docs/benchmarks/README.md). Compatible cleanup may accompany a patch
 release; any public contract or behavior change requires the next minor release.
 
-### 6. Pliego 0.4.0 dependable API 2 business documents
+### 6. Internal milestone A: dependable API 2 business documents (historical 0.4; unified 0.4, 2026-10-19)
 
 Goal: make representative business documents reliable through the actual
 PHP/Laravel render, storage, retrieval, and queue workflow.
@@ -286,9 +302,9 @@ they do not replace this real-document comparison. No performance win is require
 An internally operated fork provides external-code engineering evidence, not
 independent adoption. Neither an independent maintainer nor a three-application
 quota is required for 0.4. Full resource-exhaustion, signing, and support programs
-remain part of 0.6.
+remain part of internal milestone C.
 
-### 7. Pliego 0.5.0 semantic document layer and accessible profile
+### 7. Internal milestone B: semantic document layer and accessible profile (historical 0.5; unified 0.4, 2026-10-19)
 
 Goal: make Pliego understand and retain document semantics, then generate one precisely
 named accessible-PDF profile from that canonical source.
@@ -319,7 +335,7 @@ pipeline are implementation checkpoints toward this release. A schema-only resul
 does not satisfy the profile gate. Reproducible application and assistive-technology
 tests establish this release boundary; independent application adoption follows it.
 
-### 8. Pliego 0.6.0 operational support boundary
+### 8. Internal milestone C: operational support boundary (historical 0.6; unified 0.4, 2026-10-19)
 
 Goal: make the trust, deployment, supply-chain, support, and maintenance boundary
 independently operable without project-author involvement.
@@ -334,22 +350,22 @@ Done means:
   verification are reproducible in the package matrix;
 - `doctor`, meaningful exit codes, opt-in structured timings, crash evidence, and a
   support bundle cover the documented failure boundary;
-- multiple public upstream-sync reports record ranges, conflicts, security changes,
-  and retained downstream patches;
+- a bounded upstream-sync rehearsal records ranges, conflicts, security changes,
+  retained downstream patches, validation and recovery through a reproducible procedure;
 - a versioned packaged consumer passes install, update, doctor, render, failure, and
   artifact flows;
 - the API 2/profile conformance matrix passes on all supported package targets;
 - correctness-gated internal, dompdf, and Browsershot reports are refreshed against
-  the exact candidate; and
-- if funded, an independent assessment is published with sensitive exploit details
-  withheld until remediation.
+  the exact candidate.
+
+An independent assessment, if funded, is a continuing assurance commitment rather
+than a publication gate; sensitive exploit details remain withheld until remediation.
 
 This milestone does not turn Pliego into a sandbox for hostile HTML.
 
-Independent adoption proceeds after 0.5 alongside this operational work. The full
-three-application evidence target below gates 1.0, rather than automatically blocking
-0.6 publication. A first bounded Servo-sync rehearsal starts before deep semantic
-work; repeated completed synchronizations remain required for operational closure.
+Independent adoption, ongoing support and repeated Servo synchronization continue
+alongside releases. The bounded rehearsal and documented procedure above are the
+technical release gate; indefinite maintenance activity is not a milestone.
 
 ### 9. Pliego 1.0 decision
 
@@ -357,29 +373,29 @@ Goal: release 1.0 only if the supported product surface has durable evidence.
 
 Done means:
 
-- every preceding 0.2.0-0.6.0 gate remains satisfied on the release candidate,
+- every preceding released and internal-milestone gate remains satisfied on the release candidate,
   including the correctness-gated internal, dompdf, and Browsershot evidence;
 - a release candidate passes native package and engine-API smoke checks on Linux
   x86_64, Windows x86_64, macOS x86_64, and macOS arm64;
-- at least three real PHP/Laravel applications in distinct deployment environments
-  exercise API 2, with representative semantic-profile use and at least one
-  independently maintained or design-partner consumer. Across the set, Linux
-  container/CI and a supported desktop cover install/update, `doctor`, render,
-  store/readback, typed failures, evidence, fonts, paths, permissions, queues, and
-  concurrency; an internally operated fork alone does not establish independent use;
+- representative reproducible API 2 and semantic-profile consumer fixtures cover Linux
+  container/CI and a supported desktop: install/update, `doctor`, render, store/readback,
+  typed failures, evidence, fonts, paths, permissions, queues and concurrency;
 - versioned PHP/Laravel consumers exercise the documented install, update, doctor,
   render, failure, and artifact paths using the packaged runtime;
 - controlled-capture acceptance and protocol conformance artifacts are reproducible
   for the declared fixture set from published commands;
 - compatibility, support, security-reporting, and maintenance policies are published;
 - the final versioned contract has no known mandatory breaking change remaining;
-- more than one Servo synchronization has completed through the documented process;
+- the bounded Servo-sync rehearsal validates the documented process and recovery;
   and
 - immutable source, native archives, checksums, notices, and SDK versions are promoted
   through the documented release gates.
 
-If any required gate is unmet, the project remains on a 0.x release. Adoption is
-evidence that the contract is usable and preservable, not a popularity quota or a date.
+If any required technical gate is unmet, the project remains on a 0.x release.
+The historical target of three applications in distinct environments, including an
+independently maintained or design-partner consumer, remains a continuing adoption
+objective rather than a publication quota. Support, assistance and repeated upstream
+maintenance continue after release under the published policies.
 
 ## Explicit non-goals for this horizon
 
