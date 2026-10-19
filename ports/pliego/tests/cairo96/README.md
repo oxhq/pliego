@@ -17,6 +17,31 @@ nonpainting links. Composite glyphs, variable/color/CFF fonts, images, arbitrary
 synthetic bold and other paint types fail closed. This is not arbitrary HTML,
 other-reader pixel parity, PDF/UA, scanner qualification or a release gate.
 
+## Optional external Cairo bounds patch
+
+[The Cairo 1.18.4 patch](patches/cairo-1.18.4-quarter-phase-bounds.patch) and its
+[source/build identity manifest](patches/cairo-1.18.4-quarter-phase-bounds.json)
+retain a correction to conservative image-glyph mask bounds in the external reader.
+They do not change Pliego's native preview, PDF writer or runtime dependencies,
+apply automatically, or replace the reader pinned by `profile.json`.
+The source file retains Keith Packard's LGPL-2.1-or-MPL-1.1 notice; the manifest
+pins both unmodified license texts copied from the verified upstream archive.
+
+The recorded comparison uses one frozen two-glyph PDF at 96/192/288/384 DPI,
+the original one-byte RGB criterion in its stated interior region, and seven
+wrong-phase analytic controls. Matched unpatched rebuilds reproduce the original
+reader pixels at every DPI; the patched reader also preserves its full-page pixels
+at 96 and 288 DPI. The original reader's 192/384-DPI failures remain historical
+failures. A patched-reader pass does not qualify arbitrary documents or readers.
+
+For an independent rebuild, verify the official source archive and original file
+hashes, apply the patch with `patch -p1`, and verify the patched file hash. Build
+both variants with matching dependencies and Cairo's official Meson
+`-Ddwrite=enabled` option for the recorded Windows feature set. The manifest records
+dependency versions and observed DLL identities; it does not promise reproducible
+binary hashes on another toolchain. Keep a custom reader separate from the pinned
+oracle and retain both results.
+
 ## Reproduction
 
 Use Python with **NumPy 2.3.5 and Pillow 12.3.0**, and the approved Windows

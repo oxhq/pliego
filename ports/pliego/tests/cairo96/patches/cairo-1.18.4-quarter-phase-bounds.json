@@ -1,0 +1,83 @@
+{
+  "schema": "pliego.external-reader-patch",
+  "version": 1,
+  "component": "Cairo 1.18.4",
+  "distribution": "Optional external reader source patch; not part of the Pliego runtime",
+  "upstream": {
+    "url": "https://cairographics.org/releases/cairo-1.18.4.tar.xz",
+    "archive_sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb",
+    "source_file": "src/cairo-scaled-font.c",
+    "original_source_sha256": "9df8de36ff27bceb7946e43c83ee66966fe8358040b10b4f769145ccb07b8f2e"
+  },
+  "patch": {
+    "file": "cairo-1.18.4-quarter-phase-bounds.patch",
+    "sha256": "82e31ae01ddb0ef16ab90f273528bc2f994f5e12c7f9bf0798c9e29a59c2bfc4",
+    "patched_source_sha256": "244062fb610a834b4a454fbb49e6eb201132582104d786dbbc7ca700ad3b53d3",
+    "effect": "Conservatively include quarter-device-pixel image-glyph mask bounds when integer-positioned metrics are requested; do not move or rerasterize glyph ink"
+  },
+  "recorded_windows_reader": {
+    "name": "Poppler pdftocairo",
+    "version": "26.07.0",
+    "executable_sha256": "d4cea967d1d5063951e9a4077f05e061b74c896777db47950e733da949a943b4",
+    "original_cairo_dll_sha256": "cc0a1a102163cc2e310cd12fac3cdc85d1092635bf6ee6df50f778ecc45afd58",
+    "rebuilt_baseline_cairo_dll_sha256": "4f6510c0b25986b8eb119cdbb29e08e18e31175b3901191eac4f5d184ed2465e",
+    "rebuilt_patched_cairo_dll_sha256": "31b259144ae6edb2a28d046e92396bc14a0338c650a6c683f7e833254ddc0abc"
+  },
+  "recorded_build": {
+    "configuration": "Matched baseline and patched builds; official Meson dwrite=enabled option preserves the original DirectWrite feature",
+    "dependency_versions": {
+      "freetype": "2.14.1",
+      "pixman": "0.46.4",
+      "fontconfig": "2.15.0",
+      "libpng": "1.6.56",
+      "zlib": "1.3.1"
+    },
+    "binary_reproducibility_claim": false
+  },
+  "bounded_validation": {
+    "frozen_pdf_sha256": "1bcf78273c96ed1cff49032998143897c7161d1f3d4c03d85217557d5e712d72",
+    "frozen_scene_sha256": "1fe01877d6357872cd41b17a8edd948468d87bffe23b49c9a12b5c1aac8318f7",
+    "dpi": [
+      96,
+      192,
+      288,
+      384
+    ],
+    "criterion": "Maximum one RGB byte difference in the original variable-glyph interior region x<190 CSS px and y<80 CSS px; fractional physical right edge and separate synthetic-bold glyph are excluded",
+    "patched_criterion_passed_at_all_four_dpi": true,
+    "wrong_phase_analytic_controls_rejected": 7,
+    "rebuilt_baseline_fullpage_pixels_equal_original_at_all_four_dpi": true,
+    "patched_fullpage_pixels_equal_original_at_dpi": [
+      96,
+      288
+    ],
+    "historical_original_reader_failed_dpi": [
+      192,
+      384
+    ],
+    "historical_failures_preserved": true,
+    "new_html_layout_or_pdf_generation": 0
+  },
+  "limits": [
+    "One retained two-glyph fixture and the stated region; not general glyph, reader or full-page pixel parity",
+    "Does not replace the executable pinned by profile.json or apply automatically",
+    "No Pliego runtime, canonical scene or exported PDF modification",
+    "No PDF/UA, assistive-technology or release-completion claim"
+  ],
+  "source_file_license": {
+    "expression": "LGPL-2.1-only OR MPL-1.1",
+    "notice": "Copyright c 2005 Keith Packard; original dual-license notice in src/cairo-scaled-font.c is preserved by the patch",
+    "upstream_license_copies": [
+      {
+        "file": "licenses/COPYING-LGPL-2.1",
+        "archive_member": "cairo-1.18.4/COPYING-LGPL-2.1",
+        "sha256": "9e9e8608c4cdda51a78cc3a385f4ec9a2e4c96d5ecad74ac8bca5fca3e563b7d"
+      },
+      {
+        "file": "licenses/COPYING-MPL-1.1",
+        "archive_member": "cairo-1.18.4/COPYING-MPL-1.1",
+        "sha256": "53692a2ed6c6a2c6ec9b32dd0b820dfae91e0a1fcdf625ca9ed0bdf8705fcc4f"
+      }
+    ]
+  }
+}
