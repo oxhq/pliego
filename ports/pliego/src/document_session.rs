@@ -6500,6 +6500,16 @@ document.fonts.ready.then(() => {
             "table-auto-mixed-header",
             "table-auto-empty-headers",
             "table-column-conflict",
+            "presentation-tables",
+            "data-table-empty-spans",
+            "attrs-refresh",
+            "attrs-csp",
+            "attrs-charset",
+            "attrs-non-css",
+            "attrs-width-invalid",
+            "presentation-focus",
+            "presentation-aria",
+            "presentation-header-conflict",
         ] {
             let output = run_isolated_test(
                 "document_session::tests::isolated_author_semantics_fixture",
@@ -6518,6 +6528,79 @@ document.fonts.ready.then(() => {
     }
 
     #[test]
+    #[ignore = "explicit original-source diagnostic; requires retained source and fresh evidence directories"]
+    fn invobook_original_author_semantics_diagnostic() {
+        let output = run_isolated_test(
+            "document_session::tests::isolated_author_semantics_fixture",
+            "PLIEGO_AUTHOR_SEMANTICS_FIXTURE", "invobook-original", None,
+        );
+        assert!(output.status.success(), "stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+    }
+
+    fn retain_invobook_original_diagnostic(output: &Path) -> Result<(), SessionError> {
+        let source_root = PathBuf::from(std::env::var("PLIEGO_INVOBOOK_SOURCE_ROOT")
+            .expect("caller must supply the immutable retained Invobook source root")).canonicalize().unwrap();
+        let bundle = TempBundle::new("invobook-original-diagnostic");
+        let input_copy = output.join("invobook-original-input");
+        fs::create_dir(&input_copy).unwrap();
+        let mut sources = Vec::new();
+        for relative in ["input.html", "fonts/DejaVuSans.ttf", "fonts/DejaVuSans-Bold.ttf"] {
+            let original = source_root.join(relative).canonicalize().unwrap();
+            assert!(original.starts_with(&source_root), "an explicit input must remain inside the supplied source root");
+            let bytes = fs::read(&original).unwrap();
+            for destination in [bundle.0.join(relative), input_copy.join(relative)] {
+                fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(destination).unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap(); file.sync_all().unwrap();
+            }
+            sources.push((relative, original, bytes));
+        }
+        let paper = PageDefinition::new(793.7008, 1122.5197, PageMargins::new(0.0, 0.0, 0.0, 0.0)).unwrap();
+        let capture = DocumentSession::new_controlled(&bundle.0.join("input.html"), RenderEnvironment::default(),
+            paper, ResourcePolicyConfig::default(), false,
+            ReadinessPolicy { wait_for_fonts: true, ..ReadinessPolicy::default() },
+            DeterministicRuntimePolicy::default())?.prepare_capture_candidate()?.capture()?;
+        let before = capture.capture.scene.normalized_json().unwrap();
+        let ordinary = capture.render_pdf()?;
+        assert!(ordinary.starts_with(b"%PDF-1.7"));
+        let write_new = |suffix: &str, bytes: &[u8]| {
+            let mut file = fs::OpenOptions::new().write(true).create_new(true)
+                .open(output.join(format!("invobook-original-{suffix}"))).unwrap();
+            std::io::Write::write_all(&mut file, bytes).unwrap(); file.sync_all().unwrap();
+        };
+        write_new("ordinary.pdf", &ordinary);
+        write_new("scene-before.json", &before);
+        write_new("scene.json", &capture.capture.scene.normalized_json().unwrap());
+        write_new("layout.json", &serde_json::to_vec_pretty(&capture.layout_debug).unwrap());
+        let semantic_diagnostic = match &capture.capture.document_semantics {
+            Some(Ok(model)) => serde_json::json!({"capture_status": "retained-model", "document": model,
+                "model_validation_error": model.validate(&capture.capture.scene).err().map(|error|error.to_string())}),
+            Some(Err(error)) => serde_json::json!({"capture_status": "unsupported", "error": error.to_string()}),
+            None => serde_json::json!({"capture_status": "absent"}),
+        };
+        write_new("semantics-diagnostic.json", &serde_json::to_vec_pretty(&semantic_diagnostic).unwrap());
+        write_new("intent-pending.json", &serde_json::to_vec_pretty(&serde_json::json!({
+            "status": "author-purpose-pending", "unresolved_source_tables": [0,1],
+            "ua2_export_attempted": false, "tagged_export_attempted": false,
+            "reason": "The author has not classified the first two original tables as presentation or data; a captured model is not proof of that purpose.",
+        })).unwrap());
+        let manifest = sources.iter().map(|(relative, original, bytes)| {
+            assert_eq!(&fs::read(original).unwrap(), bytes, "the retained producer source must remain unchanged");
+            serde_json::json!({"path": relative, "source_path": original, "bytes": bytes.len(), "sha256": content_address(bytes)})
+        }).collect::<Vec<_>>();
+        write_new("source-manifest.json", &serde_json::to_vec_pretty(&serde_json::json!({
+            "source_root": source_root, "files": manifest,
+            "paper_css_px": {"width":793.7008,"height":1122.5197,"margins":[0,0,0,0]},
+            "ordinary_pages": capture.capture.scene.pages.len(), "html_modified": false,
+        })).unwrap());
+        assert_eq!(before, capture.capture.scene.normalized_json().unwrap());
+        assert_eq!(ordinary, capture.render_pdf()?);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "launched in a fresh process by author_semantics_native_checkpoint"]
     fn isolated_author_semantics_fixture() -> Result<(), SessionError> {
         let case = std::env::var("PLIEGO_AUTHOR_SEMANTICS_FIXTURE").unwrap();
@@ -6526,6 +6609,7 @@ document.fonts.ready.then(() => {
             output.is_dir(),
             "caller must provide a fresh evidence directory"
         );
+        if case == "invobook-original" { return retain_invobook_original_diagnostic(&output); }
         let bundle = TempBundle::new(&format!("author-semantics-{case}"));
         let fixture_root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/fixtures/minimal-static");
@@ -6535,6 +6619,8 @@ document.fonts.ready.then(() => {
                 | "inline-emphasis-nested"
                 | "inline-emphasis-links"
                 | "inline-emphasis-multipage"
+                | "presentation-tables"
+                | "data-table-empty-spans"
                 | "section-links"
                 | "link-cross-page"
                 | "href-less-anchor"
@@ -6582,6 +6668,13 @@ document.fonts.ready.then(() => {
             .collect::<Vec<_>>().join(" ");
         let emphasis_multipage = format!("<h1>Paginated emphasis</h1><p>Begin <strong>{emphasis_leading} <em>MiddleSentinel</em> {emphasis_trailing}</strong> End.</p>");
         let body = match case.as_str() {
+            "presentation-tables" => "<h1>Presentation</h1><div><p>Opening</p><p>Paragraph <strong>bold</strong> tail.</p><p>Closing.</p></div><table role='presentation'><tbody><tr><td width='70%'><p>Lead <strong>Strong</strong> Tail.</p></td><td><h2>Cell heading</h2><p>Cell <em>emphasis.</em></p></td></tr><tr><td width='48.5%'><table role='none'><tbody><tr><td width='3%'><p>Nested plain</p></td></tr></tbody></table></td><td><ul><li>Item one</li><li>Item two</li></ul><table><thead><tr><th id='v' scope='col'>Value</th></tr></thead><tbody><tr><td headers='v'>Data one</td></tr></tbody></table></td></tr></tbody></table>",
+            "data-table-empty-spans" => "<h1>Empty grid</h1><table><thead><tr><th id='a' scope='col'>A</th><th id='b' scope='col'>B</th><th id='c' scope='col'>C</th></tr></thead><tbody><tr><td headers='a' rowspan='2'></td><td headers='b c' colspan='2'>Wide</td></tr><tr><td headers='b'>Lower</td><td headers='c'>End</td></tr></tbody></table>",
+            "attrs-refresh" | "attrs-csp" | "attrs-charset" | "attrs-non-css" => "<h1>Attributes</h1><p>Ordinary content.</p>",
+            "attrs-width-invalid" => "<h1>Width</h1><table><tr><td width='48.5%%'>Cell</td></tr></table>",
+            "presentation-focus" => "<h1>Focus</h1><table role='presentation' tabindex='0'><tr><td>Cell</td></tr></table>",
+            "presentation-aria" => "<h1>Override</h1><table role='none' aria-label='Different'><tr><td>Cell</td></tr></table>",
+            "presentation-header-conflict" => "<h1>Conflict</h1><table role='presentation'><tr><th scope='col' headers=''>Header</th></tr></table>",
             "table-auto-mixed-header" => "<h1>Ambiguous</h1><table><thead><tr><th>A</th><td>B</td></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
             "table-auto-empty-headers" => "<h1>Explicit empty headers</h1><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td headers=''>C</td><td>D</td></tr></tbody></table>",
             "table-column-conflict" => "<h1>Columns</h1><table><colgroup span='2'><col></colgroup><thead><tr><th scope='col'>A</th><th scope='col'>B</th></tr></thead><tbody><tr><td>C</td><td>D</td></tr></tbody></table>",
@@ -6649,8 +6742,16 @@ document.fonts.ready.then(() => {
         };
         // Synthetic link fixtures explicitly stay within the supported paint profile:
         // text decorations remain unsupported; untouched business CSS is not rewritten.
+        let extra_head = match case.as_str() {
+            "presentation-tables" => "<meta http-equiv='Content-Type' content='text/html; charset=UTF-8'><style type='text/css' media='all'>table{border-collapse:separate}</style>",
+            "attrs-refresh" => "<meta http-equiv='Refresh' content='3600'>",
+            "attrs-csp" => "<meta http-equiv='Content-Security-Policy' content='upgrade-insecure-requests'>",
+            "attrs-charset" => "<meta http-equiv='Content-Type' content='text/html; charset=windows-1252'>",
+            "attrs-non-css" => "<style type='text/plain' media='all'>p{color:red}</style>",
+            _ => "",
+        };
         let synthetic_input = bundle.write("input.html", format!(
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title><style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}a{{text-decoration:none}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Author semantic checkpoint</title>{extra_head}<style>@font-face{{font-family:FixtureFont;src:url(Fixture.ttf)}}html,body{{margin:0}}body{{font:12px/16px FixtureFont}}a{{text-decoration:none}}h1{{font:20px/24px FixtureFont;margin:0;position:relative;z-index:2}}p{{margin:0;width:90px;position:relative;z-index:1}}</style></head><body>{body}</body></html>"
         ));
         let business = match case.as_str() {
             "business-operations" => Some("operations-report"),
@@ -6674,10 +6775,31 @@ document.fonts.ready.then(() => {
         } else {
             DocumentSession::new_controlled(&input,RenderEnvironment::default(),paper,ResourcePolicyConfig::default(),false,readiness,DeterministicRuntimePolicy::default())?
         };
-        let capture = controlled.prepare_capture_candidate()?.capture()?;
+        let prepared = controlled.prepare_capture_candidate();
+        if case == "attrs-refresh" {
+            // Refresh is rejected by settlement before author semantics are captured.
+            let error = prepared.err().expect("refresh must fail before capture");
+            assert_eq!(error.code, "SETTLEMENT_FAILED");
+            assert_eq!(error.message, "capture preparation failed closed: [UnsupportedSource]");
+            let input_copy = output.join("attrs-refresh-input");
+            fs::create_dir(&input_copy).unwrap();
+            for (path, bytes) in [
+                (input_copy.join("input.html"), fs::read(&input).unwrap()),
+                (output.join("attrs-refresh-early-rejection.json"), serde_json::to_vec_pretty(
+                    &serde_json::json!({"stage":"settlement","code":error.code,"message":error.message})
+                ).unwrap()),
+            ] {
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+                file.sync_all().unwrap();
+            }
+            return Ok(());
+        }
+        let capture = prepared?.capture()?;
         let emphasis_case = matches!(case.as_str(), "inline-emphasis" | "inline-emphasis-nested"
             | "inline-emphasis-links" | "inline-emphasis-multipage");
-        let scene_before_semantics = emphasis_case.then(|| capture.capture.scene.normalized_json().unwrap());
+        let scene_before_semantics = (emphasis_case || matches!(case.as_str(), "presentation-tables" | "data-table-empty-spans"))
+            .then(|| capture.capture.scene.normalized_json().unwrap());
         let rejects_visual_target = matches!(case.as_str(), "link-empty-href" | "link-fragment");
         let ordinary_result = capture.render_pdf();
         let ordinary_rejection = if rejects_visual_target {
@@ -6718,7 +6840,7 @@ document.fonts.ready.then(() => {
             "business_source": business,
             "business_source_unmodified": business.is_some(),
             "source_path": input,
-            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"inline-emphasis-nested"|"inline-emphasis-links"|"inline-emphasis-multipage"|"section-links"|"link-cross-page"|"href-less-anchor"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
+            "font_fixture": if matches!(case.as_str(),"multipage-paragraph"|"inline-emphasis-nested"|"inline-emphasis-links"|"inline-emphasis-multipage"|"presentation-tables"|"data-table-empty-spans"|"section-links"|"link-cross-page"|"href-less-anchor"|"image-alt"|"decorative-image"|"nested-list"|"ordered-list"|"unowned-table"|"table-associations"|"table-spans"|"table-multipage"|"all-roles"|"table-unknown-headers"|"table-cross-group-span") { "business-representative/assets/DejaVuSans.ttf" } else { "minimal-static/Ahem.ttf" },
             "font_source_sha256": content_address(&fs::read(bundle.0.join("Fixture.ttf")).unwrap()),
             "html_sha256": content_address(&fs::read(&input).unwrap()),
             "multipage_expected": if case == "multipage-paragraph" { Some(multipage_text.as_str()) } else { None },
@@ -6754,6 +6876,128 @@ document.fonts.ready.then(() => {
             write_new("scene-before.json", before);
         }
         match case.as_str() {
+            "presentation-tables" | "data-table-empty-spans" => {
+                use pliego::semantics::{DocumentSemantics, SemanticItem, SemanticRole, SemanticTableScope};
+                fn flush_text(items: &mut Vec<serde_json::Value>, pending: &mut String) {
+                    let value = pending.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !value.is_empty() { items.push(serde_json::json!(value)); }
+                    pending.clear();
+                }
+                fn text_leaves(model: &DocumentSemantics, scene: &pliego::DocumentScene, id: u32, output: &mut Vec<serde_json::Value>) {
+                    let mut pending = String::new();
+                    for item in &model.nodes[id as usize].items {
+                        match item {
+                            SemanticItem::Content(reference) => match &scene.pages[reference.page_index].operations[reference.operation_index] {
+                                Operation::Text { text, .. } => pending.push_str(text),
+                                _ => panic!("explicit-purpose fixture content must retain actual text"),
+                            },
+                            SemanticItem::Child(child) => {
+                                flush_text(output, &mut pending); text_leaves(model, scene, *child, output);
+                            },
+                            SemanticItem::Annotation(_) => panic!("explicit-purpose fixture has no authored links"),
+                        }
+                    }
+                    flush_text(output, &mut pending);
+                }
+                let semantics = capture.capture.document_semantics.as_ref().unwrap().as_ref().unwrap();
+                semantics.validate(&capture.capture.scene).unwrap();
+                assert_eq!(semantics.title, "Author semantic checkpoint");
+                assert_eq!(semantics.language, "en");
+                assert!(semantics.artifacts.is_empty(), "these fixtures have no author-declared decorations");
+                let actual_nodes = semantics.nodes.iter().map(|node| {
+                    let mut items = Vec::new(); let mut pending = String::new();
+                    for item in &node.items {
+                        match item {
+                            SemanticItem::Content(reference) => match &capture.capture.scene.pages[reference.page_index].operations[reference.operation_index] {
+                                Operation::Text { text, .. } => pending.push_str(text),
+                                _ => panic!("explicit-purpose content must be actual text"),
+                            },
+                            SemanticItem::Child(child) => {
+                                flush_text(&mut items, &mut pending); items.push(serde_json::json!({"child": child}));
+                            },
+                            SemanticItem::Annotation(_) => panic!("fixture has no annotations"),
+                        }
+                    }
+                    flush_text(&mut items, &mut pending);
+                    serde_json::json!({"id": node.id, "parent": node.parent, "role": node.role, "items": items})
+                }).collect::<Vec<_>>();
+                let node = |id: u32, parent: Option<u32>, role: SemanticRole, items: Vec<serde_json::Value>| {
+                    serde_json::json!({"id": id, "parent": parent, "role": role, "items": items})
+                };
+                let child = |id: u32| serde_json::json!({"child": id});
+                let text = |value: &str| serde_json::json!(value);
+                let (expected_nodes, expected_leaves) = if case == "presentation-tables" {
+                    (vec![
+                        node(0,None,SemanticRole::Heading{level:1},vec![text("Presentation")]),
+                        node(1,None,SemanticRole::Division,vec![child(2),child(3),child(5)]),
+                        node(2,Some(1),SemanticRole::Paragraph,vec![text("Opening")]),
+                        node(3,Some(1),SemanticRole::Paragraph,vec![text("Paragraph"),child(4),text("tail.")]),
+                        node(4,Some(3),SemanticRole::Strong,vec![text("bold")]),
+                        node(5,Some(1),SemanticRole::Paragraph,vec![text("Closing.")]),
+                        node(6,None,SemanticRole::Division,vec![child(7)]),
+                        node(7,Some(6),SemanticRole::Division,vec![child(8),child(16)]),
+                        node(8,Some(7),SemanticRole::Division,vec![child(9),child(12)]),
+                        node(9,Some(8),SemanticRole::Division,vec![child(10)]),
+                        node(10,Some(9),SemanticRole::Paragraph,vec![text("Lead"),child(11),text("Tail.")]),
+                        node(11,Some(10),SemanticRole::Strong,vec![text("Strong")]),
+                        node(12,Some(8),SemanticRole::Division,vec![child(13),child(14)]),
+                        node(13,Some(12),SemanticRole::Heading{level:2},vec![text("Cell heading")]),
+                        node(14,Some(12),SemanticRole::Paragraph,vec![text("Cell"),child(15)]),
+                        node(15,Some(14),SemanticRole::Emphasis,vec![text("emphasis.")]),
+                        node(16,Some(7),SemanticRole::Division,vec![child(17),child(23)]),
+                        node(17,Some(16),SemanticRole::Division,vec![child(18)]),
+                        node(18,Some(17),SemanticRole::Division,vec![child(19)]),
+                        node(19,Some(18),SemanticRole::Division,vec![child(20)]),
+                        node(20,Some(19),SemanticRole::Division,vec![child(21)]),
+                        node(21,Some(20),SemanticRole::Division,vec![child(22)]),
+                        node(22,Some(21),SemanticRole::Paragraph,vec![text("Nested plain")]),
+                        node(23,Some(16),SemanticRole::Division,vec![child(24),child(31)]),
+                        node(24,Some(23),SemanticRole::List{numbering:pliego::semantics::SemanticListNumbering::Unordered},vec![child(25),child(28)]),
+                        node(25,Some(24),SemanticRole::ListItem,vec![child(26),child(27)]),
+                        node(26,Some(25),SemanticRole::ListLabel,vec![text("\u{2022}")]),
+                        node(27,Some(25),SemanticRole::ListBody,vec![text("Item one")]),
+                        node(28,Some(24),SemanticRole::ListItem,vec![child(29),child(30)]),
+                        node(29,Some(28),SemanticRole::ListLabel,vec![text("\u{2022}")]),
+                        node(30,Some(28),SemanticRole::ListBody,vec![text("Item two")]),
+                        node(31,Some(23),SemanticRole::Table,vec![child(32),child(34)]),
+                        node(32,Some(31),SemanticRole::TableRow{group:0},vec![child(33)]),
+                        node(33,Some(32),SemanticRole::TableHeader{scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![text("Value")]),
+                        node(34,Some(31),SemanticRole::TableRow{group:1},vec![child(35)]),
+                        node(35,Some(34),SemanticRole::TableData{headers:vec![33],row_span:1,col_span:1},vec![text("Data one")]),
+                    ], vec!["Presentation","Opening","Paragraph","bold","tail.","Closing.","Lead","Strong","Tail.",
+                        "Cell heading","Cell","emphasis.","Nested plain","\u{2022}","Item one","\u{2022}","Item two","Value","Data one"])
+                } else {
+                    (vec![
+                        node(0,None,SemanticRole::Heading{level:1},vec![text("Empty grid")]),
+                        node(1,None,SemanticRole::Table,vec![child(2),child(6),child(9)]),
+                        node(2,Some(1),SemanticRole::TableRow{group:0},vec![child(3),child(4),child(5)]),
+                        node(3,Some(2),SemanticRole::TableHeader{scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![text("A")]),
+                        node(4,Some(2),SemanticRole::TableHeader{scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![text("B")]),
+                        node(5,Some(2),SemanticRole::TableHeader{scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![text("C")]),
+                        node(6,Some(1),SemanticRole::TableRow{group:1},vec![child(7),child(8)]),
+                        node(7,Some(6),SemanticRole::TableData{headers:vec![3],row_span:2,col_span:1},vec![]),
+                        node(8,Some(6),SemanticRole::TableData{headers:vec![4,5],row_span:1,col_span:2},vec![text("Wide")]),
+                        node(9,Some(1),SemanticRole::TableRow{group:1},vec![child(10),child(11)]),
+                        node(10,Some(9),SemanticRole::TableData{headers:vec![4],row_span:1,col_span:1},vec![text("Lower")]),
+                        node(11,Some(9),SemanticRole::TableData{headers:vec![5],row_span:1,col_span:1},vec![text("End")]),
+                    ], vec!["Empty grid","A","B","C","Wide","Lower","End"])
+                };
+                assert_eq!(actual_nodes, expected_nodes, "presentation ownership and nested data structure must match the explicit author graph");
+                let mut leaves = Vec::new();
+                for root in semantics.nodes.iter().filter(|node|node.parent.is_none()) {
+                    text_leaves(semantics, &capture.capture.scene, root.id, &mut leaves);
+                }
+                assert_eq!(leaves, expected_leaves.into_iter().map(text).collect::<Vec<_>>(), "recursive source text/list labels must preserve DOM order");
+                assert_eq!(capture.capture.scene.pages.len(),1);
+                write_new("presentation-expectations.json", &serde_json::to_vec_pretty(&serde_json::json!({
+                    "nodes": expected_nodes, "logical_leaves": leaves,
+                    "scene_before_sha256": content_address(scene_before_semantics.as_ref().unwrap()),
+                    "author_purpose": if case == "presentation-tables" { "explicit presentation/none; nested data table remains independent" } else { "data table with explicit column scopes and Headers" },
+                })).unwrap());
+                write_new("semantics.json", &serde_json::to_vec_pretty(semantics).unwrap());
+                write_new("ua2-candidate.pdf", &semantic_pdf?);
+                write_new("tagged-only.pdf", &capture.render_pdf_with_author_semantics()?);
+            },
             "inline-emphasis" | "inline-emphasis-nested" | "inline-emphasis-links" | "inline-emphasis-multipage" => {
                 use pliego::semantics::{DocumentSemantics, SemanticItem, SemanticRole};
                 fn logical_text(semantics: &DocumentSemantics, scene: &pliego::DocumentScene, id: u32) -> String {

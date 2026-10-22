@@ -1766,6 +1766,7 @@ fn bind_author_semantics(
             "strong" => SemanticRole::Strong,
             "emphasis" => SemanticRole::Emphasis,
             "section" => SemanticRole::Section,
+            "division" => SemanticRole::Division,
             "link" => SemanticRole::Link { target: source.target.clone().ok_or(SemanticError("link target is absent"))? },
             "figure" => SemanticRole::Figure {
                 alt: source
@@ -4894,6 +4895,20 @@ mod tests {
                 operation_index: 0
             }]
         );
+    }
+    #[test]
+    fn author_semantics_division_rejects_orphan_text_without_changing_ordinary_scene() {
+        let mut layout=semantic_text_layout();
+        layout["author_semantics"]=serde_json::json!({"version":2,"title":"Neutral author groups","language":"en-US","unsupported":[],"nodes":[
+            {"id":0,"role":"division","items":[{"kind":"source","tag_id":7,"source_kind":"text"},{"kind":"child","id":1}]},
+            {"id":1,"parent":0,"role":"division","items":[]}
+        ]});
+        let capture=capture_document_scene(&serde_json::to_vec(&layout).unwrap(),|_|None).unwrap();
+        assert_eq!(capture.document_semantics.as_ref().unwrap().as_ref().unwrap_err().to_string(),
+            "unowned text through transparent division");
+        layout.as_object_mut().unwrap().remove("author_semantics");
+        let ordinary=capture_document_scene(&serde_json::to_vec(&layout).unwrap(),|_|None).unwrap();
+        assert_eq!(capture.scene.normalized_json().unwrap(),ordinary.scene.normalized_json().unwrap());
     }
 
     #[test]

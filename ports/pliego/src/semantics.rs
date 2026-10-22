@@ -39,6 +39,7 @@ pub enum SemanticTableScope {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SemanticRole {
     Section,
+    Division,
     Link {
         target: String,
     },
@@ -234,7 +235,9 @@ impl DocumentSemantics {
                             pending.push((None, depth));
                             alt.as_str()
                         },
-                        SemanticRole::Heading { .. } | SemanticRole::Paragraph => {
+                        SemanticRole::Heading { .. }
+                        | SemanticRole::Paragraph
+                        | SemanticRole::Division => {
                             separate = true;
                             pending.push((None, depth));
                             pending.extend(
@@ -389,6 +392,20 @@ impl DocumentSemantics {
                     .filter(|bytes| *bytes <= MAX_SEMANTIC_ANNOTATION_DESCRIPTION_BYTES)
                     .ok_or(SemanticError("Link annotation description budget"))?;
             }
+            // Div is transparent in the PDF logical hierarchy: it cannot make
+            // orphan text or inline roles valid under Document or Section.
+            let mut effective_parent = node.parent;
+            while let Some(id) = effective_parent {
+                if self.nodes[id as usize].role != SemanticRole::Division { break; }
+                effective_parent = self.nodes[id as usize].parent;
+            }
+            if node.role != SemanticRole::Division && node.parent != effective_parent {
+                if let Some(id) = effective_parent {
+                    if !allowed_child(&self.nodes[id as usize].role, &node.role) {
+                        return Err(SemanticError("invalid role through transparent division"));
+                    }
+                }
+            }
             let mut last_child = None;
             for item in &node.items {
                 match *item {
@@ -417,12 +434,20 @@ impl DocumentSemantics {
                         }
                         content_owner.insert(reference, node.id);
                         let operation = operation_at(scene, reference)?;
+                        if node.role == SemanticRole::Division && effective_parent.is_none_or(|id|
+                            !matches!(self.nodes[id as usize].role, SemanticRole::Heading { .. }
+                                | SemanticRole::Paragraph | SemanticRole::Strong | SemanticRole::Emphasis
+                                | SemanticRole::Link { .. } | SemanticRole::ListLabel | SemanticRole::ListBody
+                                | SemanticRole::TableHeader { .. } | SemanticRole::TableData { .. })) {
+                            return Err(SemanticError("unowned text through transparent division"));
+                        }
                         let allowed = match &node.role {
                             SemanticRole::Figure { .. } => {
                                 matches!(operation, Operation::Image { .. })
                             },
                             SemanticRole::Heading { .. }
                             | SemanticRole::Paragraph
+                            | SemanticRole::Division
                             | SemanticRole::Strong
                             | SemanticRole::Emphasis
                             | SemanticRole::Link { .. }
@@ -456,7 +481,7 @@ impl DocumentSemantics {
                     },
                 }
             }
-            if node.parent.is_none()
+            if effective_parent.is_none()
                 && matches!(
                     node.role,
                     SemanticRole::ListItem
@@ -815,6 +840,7 @@ fn allowed_child(parent: &SemanticRole, child: &SemanticRole) -> bool {
         SemanticRole::Section => matches!(
             child,
             SemanticRole::Section
+                | SemanticRole::Division
                 | SemanticRole::Link { .. }
                 | SemanticRole::Heading { .. }
                 | SemanticRole::Paragraph
@@ -825,6 +851,7 @@ fn allowed_child(parent: &SemanticRole, child: &SemanticRole) -> bool {
         SemanticRole::Link { .. } => matches!(
             child,
             SemanticRole::Figure { .. }
+                | SemanticRole::Division
                 | SemanticRole::Heading { .. }
                 | SemanticRole::Paragraph
                 | SemanticRole::Strong
@@ -850,7 +877,8 @@ fn allowed_child(parent: &SemanticRole, child: &SemanticRole) -> bool {
             child,
             SemanticRole::TableHeader { .. } | SemanticRole::TableData { .. }
         ),
-        SemanticRole::ListBody
+        SemanticRole::Division
+        | SemanticRole::ListBody
         | SemanticRole::TableHeader { .. }
         | SemanticRole::TableData { .. } => !matches!(
             child,
@@ -1343,7 +1371,11 @@ mod tests {
         let target = "https://example.test/details";
         let s = scene(vec![text(), link_operation(target)]);
         for emphasis in [SemanticRole::Strong, SemanticRole::Emphasis] {
-            for block in [SemanticRole::Paragraph, SemanticRole::Heading { level: 1 }] {
+            for block in [
+                SemanticRole::Paragraph,
+                SemanticRole::Heading { level: 1 },
+                SemanticRole::Division,
+            ] {
                 let d = document(vec![
                     node(
                         0,
@@ -1787,6 +1819,136 @@ mod tests {
             headers.clear();
         }
         assert!(d.validate(&s).is_err());
+    }
+    #[test]
+    fn neutral_division_preserves_authored_paragraphs_and_empty_groups() {
+        let s = scene((0..4).map(|_| text()).collect());
+        let d = document(vec![
+            node(0,None,SemanticRole::Division,vec![SemanticItem::Child(1),SemanticItem::Child(2),SemanticItem::Child(3)]),
+            node(1,Some(0),SemanticRole::Paragraph,vec![content(3),content(2)]),
+            node(2,Some(0),SemanticRole::Division,vec![]),
+            node(3,Some(0),SemanticRole::Paragraph,vec![SemanticItem::Child(4),content(0)]),
+            node(4,Some(3),SemanticRole::Strong,vec![content(1)]),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        assert!(d.nodes[2].items.is_empty());
+        assert!(d.artifacts.is_empty());
+        let mut duplicate = d.clone(); duplicate.nodes[1].items.push(content(3));
+        assert!(duplicate.validate(&s).is_err());
+    }
+    #[test]
+    fn transparent_divisions_cannot_launder_orphan_text_or_emphasis() {
+        let s = scene(vec![text()]);
+        for root in [SemanticRole::Division, SemanticRole::Section] {
+            let mut d = document(vec![
+                node(0,None,root,vec![SemanticItem::Child(1)]),
+                node(1,Some(0),SemanticRole::Division,vec![content(0)]),
+            ]);
+            assert_eq!(d.validate(&s),Err(SemanticError("unowned text through transparent division")));
+            d.nodes[1].items=vec![SemanticItem::Child(2)];
+            for role in [SemanticRole::Strong,SemanticRole::Emphasis] {
+                d.nodes.truncate(2);d.nodes.push(node(2,Some(1),role,vec![content(0)]));
+                assert!(d.validate(&s).is_err());
+            }
+        }
+    }
+    #[test]
+    fn neutral_division_does_not_remove_nested_data_table_structure() {
+        let mut d = table();
+        for node in &mut d.nodes {
+            node.id += 1;
+            node.parent = Some(node.parent.map_or(0, |id| id + 1));
+            for item in &mut node.items {
+                if let SemanticItem::Child(id) = item {
+                    *id += 1;
+                }
+            }
+            match &mut node.role {
+                SemanticRole::TableHeader { headers, .. }
+                | SemanticRole::TableData { headers, .. } => {
+                    for id in headers {
+                        *id += 1;
+                    }
+                },
+                _ => {},
+            }
+        }
+        d.nodes.insert(
+            0,
+            node(
+                0,
+                None,
+                SemanticRole::Division,
+                vec![SemanticItem::Child(1)],
+            ),
+        );
+        let s = scene(vec![]);
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(
+            d.nodes
+                .iter()
+                .filter(|node| matches!(node.role, SemanticRole::Table))
+                .count(),
+            1
+        );
+        assert!(
+            matches!(&d.nodes[6].role,SemanticRole::TableData { headers,.. } if headers==&vec![3])
+        );
+        let mut invalid = d.clone();
+        if let SemanticRole::TableData { headers, .. } = &mut invalid.nodes[6].role {
+            headers.clear();
+        }
+        assert!(
+            invalid.validate(&s).is_err(),
+            "nested table still requires complete scoped associations"
+        );
+        let mut invalid = d;
+        invalid.nodes[1].role = SemanticRole::Division;
+        assert!(
+            invalid.validate(&s).is_err(),
+            "data rows cannot silently become generic division children"
+        );
+    }
+    #[test]
+    fn link_division_keeps_block_boundaries_and_rejects_new_structural_roles() {
+        let target = "https://example.test/details";
+        let s = scene(vec![text(), text(), text(), link_operation(target)]);
+        let mut d = document(vec![
+            node(
+                0,
+                None,
+                SemanticRole::Link {
+                    target: target.into(),
+                },
+                vec![
+                    content(0),
+                    SemanticItem::Child(1),
+                    content(2),
+                    annotation(3),
+                ],
+            ),
+            node(1, Some(0), SemanticRole::Division, vec![content(1)]),
+        ]);
+        assert!(d.validate(&s).is_ok());
+        assert_eq!(d.link_label(&s, 0).unwrap(), "A A A");
+        for role in [
+            SemanticRole::Table,
+            SemanticRole::List {
+                numbering: SemanticListNumbering::None,
+            },
+            SemanticRole::Section,
+        ] {
+            d.nodes[1].items = vec![SemanticItem::Child(2)];
+            d.nodes.truncate(2);
+            d.nodes.push(node(2, Some(1), role, vec![content(1)]));
+            assert!(
+                matches!(
+                    d.validate(&s),
+                    Err(SemanticError("unsupported Link label child role"))
+                ),
+                "neutral wrapper cannot expand Link's supported descendant roles"
+            );
+        }
     }
     #[test]
     fn spans_cannot_overlap_or_cross_row_groups() {

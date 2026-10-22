@@ -993,6 +993,47 @@ mod author_semantic_override_tests {
     }
 }
 
+// These compatibility attributes have existing browser layout/decoding behavior;
+// they do not create PDF roles or table associations.
+fn retained_html_utf8_content_type(http_equiv: &str, content: Option<&str>) -> bool {
+    if !http_equiv.trim().eq_ignore_ascii_case("content-type") { return false; }
+    let Some(content) = content.filter(|value| value.len() <= 8192) else { return false; };
+    let mut parts=content.split(';');
+    if !parts.next().is_some_and(|value|value.trim().eq_ignore_ascii_case("text/html")) { return false; }
+    let Some(parameter)=parts.next() else { return false; };
+    let Some((name,value))=parameter.split_once('=') else { return false; };
+    name.trim().eq_ignore_ascii_case("charset") &&
+        matches!(value.trim().to_ascii_lowercase().as_str(), "utf-8" | "\"utf-8\"" | "'utf-8'") && parts.next().is_none()
+}
+
+fn retained_cell_width(value: &str) -> bool {
+    if value.len() > 128 { return false; }
+    let value=value.trim();
+    let (number,maximum)=match value.strip_suffix('%') {Some(number)=>(number,100.0),None=>(value,1_000_000.0)};
+    !number.is_empty() && number.bytes().all(|byte|byte.is_ascii_digit() || byte==b'.') &&
+        number.parse::<f64>().is_ok_and(|number|number.is_finite() && number>0.0 && number<=maximum)
+}
+
+#[cfg(test)]
+mod retained_compatibility_attribute_tests {
+    use super::{retained_cell_width,retained_html_utf8_content_type};
+    #[test]
+    fn content_type_compatibility_does_not_admit_other_pragmas() {
+        for content in ["text/html; charset=utf-8","TEXT/HTML; CHARSET=\"UTF-8\"","text/html;charset='utf-8'"] {
+            assert!(retained_html_utf8_content_type("Content-Type",Some(content)));
+        }
+        for (pragma,content) in [("refresh","0;url=https://example.test"),("content-security-policy","default-src none"),("Content-Type","text/plain;charset=utf-8"),("Content-Type","text/html;charset=windows-1252"),("Content-Type","text/html;charset=utf-8;foo=bar"),("Content-Type","text/html")] {
+            assert!(!retained_html_utf8_content_type(pragma,Some(content)));
+        }
+        assert!(!retained_html_utf8_content_type("Content-Type",None));
+    }
+    #[test]
+    fn cell_width_accepts_retained_invoice_percentages_without_role_inference() {
+        for width in ["70%","48.5%","3%","128"," 12.5 "] { assert!(retained_cell_width(width)); }
+        for width in ["","0","101%","-1","NaN","inf","10px","1e2","+12","1;role=presentation"] { assert!(!retained_cell_width(width)); }
+    }
+}
+
 fn retained_author_semantics(
     document: &Document,
     fragment_tags: &FxHashSet<u64>,
@@ -1025,6 +1066,7 @@ fn retained_author_semantics(
     let mut thead_groups = FxHashSet::default();
     let mut auto_headers = FxHashSet::default();
     let mut explicit_header_attributes = FxHashSet::default();
+    let mut presentation_tables = FxHashSet::default();
     for node in document
         .upcast::<Node>()
         .traverse_preorder(ShadowIncluding::Yes)
@@ -1044,6 +1086,7 @@ fn retained_author_semantics(
         let mut parent = None;
         let mut table = None;
         let mut group = None;
+        let mut presentation_context = false;
         for (depth, ancestor) in node.ancestors().take(65).enumerate() {
             inspected += 1;
             if depth >= 64 || inspected > 262144 {
@@ -1061,11 +1104,14 @@ fn retained_author_semantics(
             if group.is_none() {
                 group = row_groups.get(&key).copied();
             }
-            if let Some(id) = owners.get(&key).copied() {
-                if result.nodes[id as usize].role == "table" {
-                    table = Some(id);
-                    break;
+            if ancestor.downcast::<Element>().is_some_and(|element| *element.namespace()==ns!(html) && element.local_name().as_ref()=="table") {
+                presentation_context = presentation_tables.contains(&key);
+                if let Some(id) = owners.get(&key).copied() {
+                    if result.nodes[id as usize].role == "table" { table = Some(id); }
                 }
+                // A nested table starts an independent ownership domain, even when
+                // its outer table is explicitly presentational.
+                break;
             }
         }
         if suppressed_here {
@@ -1116,7 +1162,11 @@ fn retained_author_semantics(
                 "ol" => matches!(attr.as_ref(), "start" | "reversed" | "type"),
                 "li" => attr.as_ref() == "value",
                 "col" | "colgroup" => attr.as_ref() == "span",
-                "th" | "td" => matches!(attr.as_ref(), "headers" | "rowspan" | "colspan" | "scope"),
+                "th" | "td" => matches!(attr.as_ref(), "headers" | "rowspan" | "colspan" | "scope" | "width"),
+                "meta" => attr.as_ref() == "http-equiv",
+                "table" => attr.as_ref() == "role" && element.get_attribute_string_value(&LocalName::from("role"))
+                    .is_some_and(|role|matches!(role.trim().to_ascii_lowercase().as_str(),"presentation"|"none")),
+                "style" | "link" => attr.as_ref() == "media",
                 _ => false,
             };
             if !neutral && !metadata && !implemented {
@@ -1124,6 +1174,38 @@ fn retained_author_semantics(
                     .unsupported
                     .push("author attribute semantics is not implemented");
                 return result;
+            }
+        }
+        if name == "meta" {
+            if let Some(pragma)=element.get_attribute_string_value(&LocalName::from("http-equiv")) {
+                let content=element.get_attribute_string_value(&LocalName::from("content"));
+                metadata_bytes=metadata_bytes.saturating_add(pragma.len()).saturating_add(content.as_ref().map_or(0,String::len));
+                if metadata_bytes>2*1024*1024 || !retained_html_utf8_content_type(&pragma,content.as_deref()) {
+                    result.unsupported.push("metadata pragma semantics is not implemented"); return result;
+                }
+            }
+        }
+        if matches!(name.as_str(),"style"|"link") {
+            if let Some(media)=element.get_attribute_string_value(&LocalName::from("media")) {
+                metadata_bytes=metadata_bytes.saturating_add(media.len());
+                let css_type=element.get_attribute_string_value(&LocalName::from("type"));
+                let stylesheet=name=="style" || element.get_attribute_string_value(&LocalName::from("rel"))
+                    .is_some_and(|rel|rel.split_ascii_whitespace().any(|token|token.eq_ignore_ascii_case("stylesheet")));
+                if media.len()>8192 || metadata_bytes>2*1024*1024 || !stylesheet ||
+                    css_type.as_ref().is_some_and(|value|!value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("text/css")) {
+                    result.unsupported.push("non-stylesheet media semantics is not implemented"); return result;
+                }
+                // Servo's stylesheet MediaList already controls the retained layout.
+                // Preserve that result; never reinterpret media queries as PDF semantics.
+            }
+        }
+        if matches!(name.as_str(),"th"|"td") {
+            if presentation_context && ["headers","scope"].iter().any(|attribute|
+                element.get_attribute_string_value(&LocalName::from(*attribute)).is_some()) {
+                result.unsupported.push("presentation cell has explicit data-header semantics"); return result;
+            }
+            if element.get_attribute_string_value(&LocalName::from("width")).is_some_and(|value|!retained_cell_width(&value)) {
+                result.unsupported.push("cell width presentation hint is unsupported"); return result;
             }
         }
         if let Some(language) = element.get_attribute_string_value(&LocalName::from("lang")) {
@@ -1168,9 +1250,14 @@ fn retained_author_semantics(
             }
             Some(target)
         } else { None };
+        let presentation_table = name == "table" && element.get_attribute_string_value(&LocalName::from("role"))
+            .is_some_and(|role|matches!(role.trim().to_ascii_lowercase().as_str(),"presentation"|"none"));
+        if presentation_table { presentation_tables.insert(node.to_opaque().id()); }
         let role = match name.as_str() {
-            "html" | "head" | "meta" | "title" | "style" | "link" | "script" | "body" | "div"
-            | "span" => continue,
+            "html" | "head" | "meta" | "title" | "style" | "link" | "script" | "body" | "span" => continue,
+            "div" => "division",
+            "table" if presentation_table => "division",
+            "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" if presentation_context => "division",
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading",
             "p" => "paragraph",
             "strong" => "strong",

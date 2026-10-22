@@ -38,7 +38,7 @@ if (!hash_equals($originalHash, hash('sha256', $frozenPdf))) {
 }
 ```
 
-The admitted vocabulary is bounded: sections, headings/paragraphs, authored inline
+The admitted vocabulary is bounded: neutral Div groups, sections, headings/paragraphs, authored inline
 Strong/Emphasis, URI links, figures with authored
 alternative text, explicitly decorative images, lists and typed table/header
 associations. Unsupported authoring fails rather than being silently reclassified.

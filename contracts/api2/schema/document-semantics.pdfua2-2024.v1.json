@@ -145,6 +145,18 @@
                     "type": "object",
                     "additionalProperties": false,
                     "required": [
+                      "type"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "division"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
                       "type",
                       "target"
                     ],

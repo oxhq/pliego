@@ -750,6 +750,7 @@ fn semantic_tag_group(node: &crate::semantics::SemanticNode) -> Result<TagGroup,
     };
     Ok(match &node.role {
         SemanticRole::Section => TagGroup::new(StructureTag::Section),
+        SemanticRole::Division => TagGroup::new(StructureTag::Div),
         SemanticRole::Link { .. } => TagGroup::new(StructureTag::Link),
         SemanticRole::Heading { level } => TagGroup::new(StructureTag::Hn(
             std::num::NonZeroU16::new(u16::from(*level))
@@ -1257,6 +1258,60 @@ mod semantic_pdf20_tests {
         assert_eq!(ordinary,render_document_pdf(&scene,font,|_|None).unwrap());
         assert!(ordinary.starts_with(b"%PDF-1.7"));
         assert!(!String::from_utf8_lossy(&ordinary).contains("/StructTreeRoot"));
+    }
+    #[test]
+    fn ua2_neutral_division_preserves_raw_text_and_nested_data_structures() {
+        let operations=(b'A'..=b'H').rev().map(|letter| {
+            let mut operation=text_operation(&char::from(letter).to_string(),u32::from(letter-b'A')+36);
+            if let Operation::Text { glyphs,.. }=&mut operation { glyphs[0].x=8.0+f64::from(letter-b'A')*12.0; }
+            operation
+        }).collect();
+        let scene=DocumentScene::new(Page { size:Size {width:120.,height:100.},operations });
+        let c=|letter:u8|content(0,usize::from(b'H'-letter));
+        let semantics=DocumentSemantics { title:"Explicit neutral author divisions".into(),language:"en-US".into(),artifacts:vec![],nodes:vec![
+            node(0,None,SemanticRole::Division,vec![SemanticItem::Child(1),SemanticItem::Child(3),SemanticItem::Child(4),SemanticItem::Child(11)]),
+            node(1,Some(0),SemanticRole::Paragraph,vec![c(b'A'),SemanticItem::Child(2)]),
+            node(2,Some(1),SemanticRole::Strong,vec![c(b'B')]),
+            node(3,Some(0),SemanticRole::Division,vec![]),
+            node(4,Some(0),SemanticRole::Table,vec![SemanticItem::Child(5),SemanticItem::Child(8)]),
+            node(5,Some(4),SemanticRole::TableRow {group:0},vec![SemanticItem::Child(6),SemanticItem::Child(7)]),
+            node(6,Some(5),SemanticRole::TableHeader {scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![c(b'C')]),
+            node(7,Some(5),SemanticRole::TableHeader {scope:SemanticTableScope::Column,headers:vec![],row_span:1,col_span:1},vec![c(b'D')]),
+            node(8,Some(4),SemanticRole::TableRow {group:1},vec![SemanticItem::Child(9),SemanticItem::Child(10)]),
+            node(9,Some(8),SemanticRole::TableData {headers:vec![6],row_span:1,col_span:1},vec![c(b'E')]),
+            node(10,Some(8),SemanticRole::TableData {headers:vec![7],row_span:1,col_span:1},vec![c(b'F')]),
+            node(11,Some(0),SemanticRole::List {numbering:SemanticListNumbering::None},vec![SemanticItem::Child(12)]),
+            node(12,Some(11),SemanticRole::ListItem,vec![SemanticItem::Child(13)]),
+            node(13,Some(12),SemanticRole::ListBody,vec![c(b'G'),c(b'H')]),
+        ]};
+        let ordinary=render_document_pdf(&scene,font,|_|None).unwrap();
+        let bytes=render_document_pdf_ua2_with_semantics(&scene,font,|_|None,&semantics).unwrap();
+        output_extended_fixture("division-presentation-nested.pdf",&bytes);
+        let pdf=String::from_utf8_lossy(&bytes); let objects=pdf.split("endobj").collect::<Vec<_>>();
+        for (role,count) in [("Div",2),("P",1),("Strong",1),("Table",1),("TR",2),("TH",2),("TD",2),("L",1),("LI",1),("LBody",1)] {
+            assert_eq!(objects.iter().filter(|object|has_name(object,"S",role)).count(),count);
+        }
+        let division=*objects.iter().find(|object|has_name(object,"S","Div")&&value_after_key(object,"K").is_some_and(|value|value.starts_with("[") && !value.starts_with("[]"))).unwrap();
+        let empty=*objects.iter().find(|object|has_name(object,"S","Div")&&value_after_key(object,"K").is_some_and(|value|value.starts_with("[]"))).unwrap();
+        let namespace=*objects.iter().find(|object|has_name(object,"Type","Namespace")&&object.contains("http://iso.org/pdf2/ssn")).unwrap();
+        for div in [division,empty] {
+            assert!(compact(value_after_key(div,"NS").unwrap()).starts_with(&compact(&reference(namespace))));
+        }
+        let paragraph=element(&pdf,"P");let strong=element(&pdf,"Strong");let table=element(&pdf,"Table");let list=element(&pdf,"L");let body=element(&pdf,"LBody");
+        let header=|first:&str|*objects.iter().find(|object|has_name(object,"S","TH")&&value_after_key(object,"K").is_some_and(|value|value.starts_with(first))).unwrap();
+        let cell=|first:&str|*objects.iter().find(|object|has_name(object,"S","TD")&&value_after_key(object,"K").is_some_and(|value|value.starts_with(first))).unwrap();
+        let first=header("[5]");let second=header("[4]");let left=cell("[3]");let right=cell("[2]");
+        let expected=format!("[{}{}{}{}]",compact(&reference(paragraph)),compact(&reference(empty)),compact(&reference(table)),compact(&reference(list)));
+        assert!(compact(value_after_key(division,"K").unwrap()).starts_with(&expected));
+        for (cell,id) in [(left,6),(right,7)] {
+            let expected=format!("[({})]",String::from_utf8(semantic_header_id(id).as_bytes().to_vec()).unwrap());
+            assert!(compact(value_after_key(cell,"Headers").unwrap()).starts_with(&expected));
+        }
+        let page=*objects.iter().find(|object|has_name(object,"Type","Page")).unwrap();
+        assert_eq!(parent_tree_refs(&pdf,integer_after_key(page,"StructParents")),
+            [body,body,right,left,second,first,strong,paragraph].into_iter().map(reference).collect::<Vec<_>>());
+        assert_eq!(ordinary,render_document_pdf(&scene,font,|_|None).unwrap());
+        assert!(ordinary.starts_with(b"%PDF-1.7"));assert!(!String::from_utf8_lossy(&ordinary).contains("/StructTreeRoot"));
     }
 
     #[test]

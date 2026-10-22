@@ -58,6 +58,23 @@ CSS weight/style alone does not create these roles; `b` and `i` remain outside
 this semantic profile. Emphasis at the document root or directly inside a section,
 block content inside emphasis, and unsupported role/language overrides fail closed.
 
+Neutral `Div` groups retain generic `div` content without inventing paragraph or
+section meaning. They are transparent to hierarchy checks: raw text or inline
+emphasis under a document/section still requires an authored content container
+(such as a paragraph); a neutral wrapper cannot supply that missing meaning. A table explicitly authored with `role="presentation"` or
+`role="none"` retains its content and order in neutral groups; its owned row and
+cell wrappers do not become data-table roles. Nested data tables and lists retain
+their own structure. Purpose is never inferred from borders, widths, blank cells
+or class names. Focus, unsupported ARIA overrides and header-association attributes
+on presentational cells fail closed. Data-table cells, including empty cells and
+their spans, retain the data grid and authored header associations.
+
+Compatibility attributes remain bounded: HTML/UTF-8 Content-Type metadata,
+stylesheet `media` evaluated by Servo, and positive bounded numeric or percentage
+cell `width` hints. These preserve the captured layout and do not assign semantic
+roles. Other metadata pragmas, non-stylesheet media and unsupported width syntax
+remain outside the profile.
+
 Implicit column headers are admitted for one leading `thead` row of unit-width
 `th` cells and a regular grid of `td` cells without rowspans or explicit `headers`
 attributes. Column scope and the retained grid associate data cells across body

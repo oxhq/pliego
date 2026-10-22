@@ -98,6 +98,20 @@ def main() -> None:
          "items": [{"type": "content", "value": {"page_index": 0, "operation_index": 2}}]},
     ])
     check(nested_emphasis, True, "nested Strong/Emphasis mixed ordered items")
+    division = copy.deepcopy(nested_emphasis)
+    division["document"]["nodes"][0]["role"] = {"type": "division"}
+    check(division, True, "neutral Division mixed ordered text and children")
+    empty_division = copy.deepcopy(division)
+    empty_division["document"]["nodes"] = [{
+        "id": 0, "parent": None, "role": {"type": "division"}, "items": [],
+    }]
+    check(empty_division, True, "empty neutral grouping has no invented content")
+    for role in [{"type": "division", "purpose": "presentation"},
+                 {"type": "division", "headers": []},
+                 {"type": "Div"}, {"type": "presentation"}]:
+        invalid = copy.deepcopy(division)
+        invalid["document"]["nodes"][0]["role"] = role
+        check(invalid, False, "closed neutral Division wire shape")
     for role in ["strong", "emphasis"]:
         accepted_role = copy.deepcopy(old_paragraph)
         accepted_role["document"]["nodes"][0]["role"] = {"type": role}
