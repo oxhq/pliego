@@ -17,7 +17,7 @@
         "test:api2-render": "@php tests/api2_render_test.php",
         "test:api2-scene": "@php tests/api2_scene_validation_test.php",
         "test:windows-job-root": "@php tests/windows_private_job_test.php",
-        "test:doctor": "@php tests/doctor_test.php",
+        "test:doctor": ["@php tests/doctor_test.php", "@php tests/support_bundle_test.php"],
         "test:timings": "@php tests/bridge_timings_test.php",
         "test:cli-output": "@php tests/cli_output_bounds_test.php",
         "test:preview-retention": "@php tests/preview_retention_test.php",

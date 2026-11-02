@@ -315,3 +315,14 @@ cases with fake processes and a 64 MiB PHP parser budget.
 
 See the project [support profile](https://github.com/oxhq/pliego/blob/main/docs/pliego/support-profile.md)
 for the current rendering and resource boundaries.
+
+## Unreleased 0.4 support report
+
+Collect a diagnostic JSON object with `SupportBundle::collect(new Doctor([$binary]),
+$privateWorkRoot)`. It runs one offline doctor transaction and includes its engine
+identity, delivery paths/hash, SDK/PHP versions and extension versions. A failed
+probe returns `status: failed` with an actionable diagnostic; it is never a passing
+health check. Serialize with `JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR`.
+The collector does not copy inputs, PDF bytes, environment variables, application
+configuration or credentials. Reports include filesystem paths and diagnostic
+text; review the JSON before sharing it. Nothing is uploaded automatically.

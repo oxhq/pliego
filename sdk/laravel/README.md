@@ -393,3 +393,14 @@ Applications still own authorization, review persistence and retention policy.
 New generations isolate their native staging siblings inside a private enrolled
 envelope. Successful output keeps the existing `preview-<id>` path after atomic
 publication; abandoned envelopes are eligible under the failure retention policy.
+
+## Unreleased 0.4 support report
+
+`php artisan pliego:doctor --support-bundle > pliego-support.json` writes one raw
+JSON diagnostic object and exits 0 only when its offline smoke succeeds. It also
+reports runtime-resolution failures as JSON with exit 1. The report includes
+PHP/extension versions, engine identity and smoke delivery paths/hash, without
+copying document bytes, environment values or application configuration. It runs
+one doctor transaction, not a second render of an application document. Review
+the diagnostic text and paths before sharing; the command does not upload files.
+Existing human output and `--json` health-check output retain their envelopes.

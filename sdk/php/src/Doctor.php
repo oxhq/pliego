@@ -29,7 +29,8 @@ final readonly class Doctor
      *   smoke_pdf: string,
      *   smoke_scene: string,
      *   smoke_bundle: string,
-     *   delivery_identity: string
+     *   delivery_identity: string,
+     *   engine: array<string, mixed>
      * }
      */
     public function run(string $workDirectory): array
@@ -141,6 +142,7 @@ final readonly class Doctor
             'smoke_scene' => $result->scenePath,
             'smoke_bundle' => $result->bundlePath,
             'delivery_identity' => $result->deliveryIdentity,
+            'engine' => $identity,
         ];
     }
 

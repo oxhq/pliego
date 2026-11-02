@@ -150,5 +150,19 @@ namespace {
     doctorCommandExpect(count(Doctor::$calls) === $calls, 'runtime resolution failure must not invoke the doctor');
     doctorCommandExpect($json['error'] === ['message' => $resolutionMessage], 'runtime resolution error must remain actionable');
 
+    Doctor::$failure = null;
+    $calls = count(Doctor::$calls);
+    [$exit, $output] = doctorCommandRun($runtime, ['--support-bundle' => true], decorated: true);
+    $bundle = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
+    doctorCommandExpect($exit === 0 && $bundle['status'] === 'passed', 'support collection exits successfully');
+    doctorCommandExpect($bundle['schema'] === 'pliego.support-bundle' && $bundle['version'] === 1, 'versioned support schema');
+    doctorCommandExpect($bundle['doctor'] === Doctor::$report, 'support preserves doctor evidence');
+    doctorCommandExpect(count(Doctor::$calls) === $calls + 1, 'support runs exactly one smoke');
+    doctorCommandExpect(substr_count($output, "\n") === 1 && !str_contains($output, "\033"), 'support is raw one-line JSON');
+    [$exit, $output] = doctorCommandRun($uninstalled, ['--support-bundle' => true]);
+    $bundle = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
+    doctorCommandExpect($exit === 1 && $bundle['status'] === 'failed' && $bundle['doctor'] === null, 'support retains runtime-resolution failure');
+    doctorCommandExpect($bundle['error']['message'] === $resolutionMessage, 'support retains actionable configuration diagnostic');
+
     echo "Pliego doctor command focused self-test passed ({$assertions} assertions); smoke runner stubbed, no native execution.\n";
 }
