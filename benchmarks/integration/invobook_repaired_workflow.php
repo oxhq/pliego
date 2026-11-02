@@ -164,7 +164,7 @@ if (defined('PLIEGO_INVOBOOK_WORKFLOW_LIBRARY') && PLIEGO_INVOBOOK_WORKFLOW_LIBR
     return;
 }
 
-$options = getopt('', ['app:', 'output:', 'template:', 'provider:', 'baseline:', 'sdk:', 'binary:', 'chrome:', 'node:', 'node-modules:', 'simple-pdf-media:', 'simple-pdf-repair:']);
+$options = getopt('', ['app:', 'output:', 'template:', 'provider:', 'baseline:', 'sdk:', 'binary:', 'chrome:', 'node:', 'node-modules:', 'simple-pdf-media:', 'simple-pdf-repair:', 'simple-layout-semantics']);
 $phase = 'setup';
 $output = null;
 $report = ['schema' => 'pliego.invobook-repaired-workflow.v1', 'status' => 'setup_failure',
@@ -196,6 +196,10 @@ try {
     $repairFull = isset($options['simple-pdf-repair']);
     if ($repairFull && ($template !== 'simple' || $options['simple-pdf-repair'] !== 'quantity-fonts')) {
         throw new RuntimeException('--simple-pdf-repair quantity-fonts is allowed only for the simple template');
+    }
+    $layoutSemantics = array_key_exists('simple-layout-semantics', $options);
+    if ($layoutSemantics && (!$repairFull || $template !== 'simple')) {
+        throw new RuntimeException('--simple-layout-semantics requires simple and --simple-pdf-repair quantity-fonts');
     }
     $repairMedia = isset($options['simple-pdf-media']) || $repairFull;
     if (isset($options['simple-pdf-media']) && ($template !== 'simple' || $options['simple-pdf-media'] !== 'all')) {
@@ -338,6 +342,21 @@ try {
         if ($count !== 1) {
             throw new RuntimeException('Simple media repair requires exactly one recorded stylesheet tag');
         }
+        if ($layoutSemantics) {
+            // These two panels arrange independent fields; the items table remains data.
+            foreach (['<table class="table mt-5">', '<table class="table">'] as $tag) {
+                $repairedTemplate = str_replace($tag, str_replace('<table ', '<table role="presentation" ', $tag), $repairedTemplate, $n);
+                if ($n !== 1) { throw new RuntimeException('Reviewed layout table shape differs'); }
+            }
+            $repairedTemplate = preg_replace('~<div style="width: 100%;">(.*?)</div>~s', '<p style="width: 100%; margin: 0">$1</p>', $repairedTemplate, -1, $n);
+            if ($n !== 1) { throw new RuntimeException('Reviewed label group differs'); }
+            foreach (['seller', 'buyer'] as $label) {
+                $expression = "{{ __('invoices::invoice.".$label."') }}";
+                $pattern = '~(<th\b[^>]*>)(\s*)'.preg_quote($expression, '~').'(\s*)(</th>)~';
+                $repairedTemplate = preg_replace($pattern, '$1$2<p style="display: inline; margin: 0">'.$expression.'</p>$3$4', $repairedTemplate, -1, $n);
+                if ($n !== 1) { throw new RuntimeException('Reviewed party label differs'); }
+            }
+        }
         mkdir($output.'/template-override/templates', 0700, true);
         workflowWrite($output.'/template.original.blade.php', $originalTemplate);
         workflowWrite($output.'/template-override/templates/simple.blade.php', $repairedTemplate);
@@ -345,6 +364,11 @@ try {
         $patch = "--- a/{$relative}\n+++ b/{$relative}\n{$hunk}\n"
             ."-        {$mediaBefore}\n+        {$mediaAfter}\n"
             .($repairFull ? '+'.implode("\n+", $fontRules)."\n" : '');
+        if ($layoutSemantics) {
+            $patch = "--- a/{$relative}\n+++ b/{$relative}\n@@ -1,".count(explode("\n", rtrim($originalTemplate, "\n")))." +1,".count(explode("\n", rtrim($repairedTemplate, "\n")))." @@\n";
+            foreach (explode("\n", rtrim($originalTemplate, "\n")) as $line) { $patch .= '-'.$line."\n"; }
+            foreach (explode("\n", rtrim($repairedTemplate, "\n")) as $line) { $patch .= '+'.$line."\n"; }
+        }
         workflowWrite($output.'/template-repair.patch', $patch);
         // The pinned application has no standalone LICENSE file; preserve its
         // README attribution and MIT declaration rather than inventing one.
@@ -357,6 +381,7 @@ try {
             'repairedSha256' => hash('sha256', $repairedTemplate), 'patchSha256' => hash('sha256', $patch),
             'replacementCount' => $count, 'before' => $mediaBefore, 'after' => $mediaAfter,
             'applicationTemplateUnchanged' => true,
+            'layoutSemantics' => $layoutSemantics ? 'two-layout-tables-and-paragraph-labels-v1' : null,
         ];
         if ($repairFull) {
             $report['provenance']['templateRepair']['fontFaceRules'] = $fontRules;

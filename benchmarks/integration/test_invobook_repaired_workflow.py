@@ -94,6 +94,7 @@ class RepairedWorkflowTests(unittest.TestCase):
         *,
         repair_media: bool = False,
         repair_full: bool = False,
+        layout_semantics: bool = False,
     ) -> tuple[subprocess.CompletedProcess, dict]:
         output = self.root / name
         command = [
@@ -116,6 +117,8 @@ class RepairedWorkflowTests(unittest.TestCase):
             command += ["--simple-pdf-media", "all"]
         if repair_full:
             command += ["--simple-pdf-repair", "quantity-fonts"]
+        if layout_semantics:
+            command += ["--simple-layout-semantics"]
         result = subprocess.run(
             command,
             capture_output=True,
@@ -127,6 +130,27 @@ class RepairedWorkflowTests(unittest.TestCase):
         report = output / "report.json"
         self.assertTrue(report.is_file(), result.stdout + result.stderr)
         return result, json.loads(report.read_text(encoding="utf-8"))
+
+    def test_simple_layout_semantics_preserves_items_and_original_application(self) -> None:
+        before, baseline = self.invoke("simple", "layout-before", repair_full=True)
+        after, adapted = self.invoke("simple", "layout-after", repair_full=True, layout_semantics=True)
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertEqual(after.returncode, 0, after.stderr)
+        original = (self.root / "layout-before" / "input.html").read_text(encoding="utf-8")
+        html = (self.root / "layout-after" / "input.html").read_text(encoding="utf-8")
+        self.assertEqual(html.count('role="presentation"'), 2)
+        self.assertEqual(html.split('<table class="table table-items">')[1], original.split('<table class="table table-items">')[1])
+        self.assertEqual(adapted["invoiceItemFacts"], baseline["invoiceItemFacts"])
+        self.assertEqual(adapted["provenance"]["templateRepair"]["layoutSemantics"], "two-layout-tables-and-paragraph-labels-v1")
+        self.assert_rolled_back(adapted)
+        self.assert_rolled_back(baseline)
+        tree = self.root / "layout-patch-reversal"
+        target = tree / "resources/views/vendor/invoices/templates/simple.blade.php"
+        target.parent.mkdir(parents=True)
+        target.write_bytes((self.root / "layout-after/template-override/templates/simple.blade.php").read_bytes())
+        result = subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(tree), "apply", "--reverse", str(self.root / "layout-after/template-repair.patch")], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_bytes(), (self.root / "layout-after/template.original.blade.php").read_bytes())
 
     def expected_track(self, historical: str) -> str:
         return ("modernized-laravel12-" if BASELINE == "modernized-laravel12" else "") + historical

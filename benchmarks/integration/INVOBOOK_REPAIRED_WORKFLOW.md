@@ -221,3 +221,19 @@ other templates, and ensure existing evidence is not overwritten. Without
 explicit installed paths they report skips,
 not application proof. Renderer, storage failure injection and release-package
 checks are separate gates.
+
+## Explicit layout-table authoring
+
+For the reviewed simple invoice, add `--simple-layout-semantics` together with
+`--simple-pdf-repair quantity-fonts`. The output-owned Blade override marks only
+the title/serial/date panel and Seller/Buyer panels as presentational tables.
+The latter holds two independent party records and an empty spacer column, not
+rows of shared attributes. The items table retains its column headers and data.
+The leading party labels and panel labels receive paragraph ownership with the
+existing visual styles. Text, values, fonts and the installed application template
+are preserved. Unexpected template shapes fail closed; this is not automatic
+classification of arbitrary tables.
+
+This option authors HTML; it does not itself select PDF/UA-2 or establish
+accessibility. Use the configured API 2 profile, official validator and retained
+structure, visual and reader checks separately. Existing tracks remain unchanged.
