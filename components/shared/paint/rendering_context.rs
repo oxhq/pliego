@@ -697,17 +697,27 @@ impl Framebuffer {
         // See https://github.com/servo/servo/issues/18606.
         gl.bind_vertex_array(0);
 
-        let mut pixels = gl.read_pixels(
+        let width = source_rectangle.width();
+        let height = source_rectangle.height();
+        if width < 0 || height < 0 {
+            return None;
+        }
+        let byte_length = width.checked_mul(height)?.checked_mul(4)?;
+        // A failed GL read can leave the destination untouched.
+        let mut pixels = vec![0; byte_length as usize];
+        gl.read_pixels_into_buffer(
             source_rectangle.min.x,
             source_rectangle.min.y,
-            source_rectangle.width(),
-            source_rectangle.height(),
+            width,
+            height,
             gl::RGBA,
             gl::UNSIGNED_BYTE,
+            &mut pixels,
         );
         let gl_error = gl.get_error();
         if gl_error != gl::NO_ERROR {
             warn!("GL error code 0x{gl_error:x} set after read_pixels");
+            return None;
         }
 
         // flip image vertically (texture is upside down)
@@ -1001,6 +1011,51 @@ mod test {
 
         device.destroy_context(&mut context)?;
 
+        Ok(())
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn test_read_pixels_rejects_incomplete_framebuffer() -> Result<(), Error> {
+        let connection = Connection::new()?;
+        let adapter = connection.create_software_adapter()?;
+        let device = connection.create_device(&adapter)?;
+        let context_descriptor = device.create_context_descriptor(&ContextAttributes {
+            version: GLVersion::new(3, 0),
+            flags: ContextAttributeFlags::empty(),
+        })?;
+        let mut context = device.create_context(&context_descriptor, None)?;
+        let gl = match connection.gl_api() {
+            GLApi::GL => unsafe { gl::GlFns::load_with(|s| device.get_proc_address(&context, s)) },
+            GLApi::GLES => unsafe {
+                gl::GlesFns::load_with(|s| device.get_proc_address(&context, s))
+            },
+        };
+        device.make_context_current(&context)?;
+
+        let framebuffer = gl.gen_framebuffers(1)[0];
+        gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
+        let status = gl.check_frame_buffer_status(gl::FRAMEBUFFER);
+        let initial_error = gl.get_error();
+
+        // Establish a real read failure with initialized storage before testing
+        // the image-returning path. The framebuffer has no attachments.
+        let mut pixels = [0; 4];
+        gl.read_pixels_into_buffer(0, 0, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, &mut pixels);
+        let read_error = gl.get_error();
+        let rect = Box2D::from_origin_and_size(Point2D::zero(), Size2D::new(1, 1));
+        let rejected = Framebuffer::read_framebuffer_to_image(&gl, framebuffer, rect).is_none();
+
+        // Clean up before assertions so a failed regression does not leave a
+        // live Surfman context to panic during unwinding.
+        gl.bind_framebuffer(gl::FRAMEBUFFER, 0);
+        gl.delete_framebuffers(&[framebuffer]);
+        device.destroy_context(&mut context)?;
+
+        assert_eq!(status, gl::FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT);
+        assert_eq!(initial_error, gl::NO_ERROR);
+        assert_eq!(read_error, gl::INVALID_FRAMEBUFFER_OPERATION);
+        assert!(rejected, "A failed GL read must not become an image");
         Ok(())
     }
 
