@@ -41,3 +41,8 @@ default = ["document-session"]
 document-session=[]
 [profile.dev]
 debug=0
+
+# Keep the document engine and its lockfile independent of the root workspace.
+[workspace]
+members = []
+exclude = ["vendor/krilla-0.8.2"]
