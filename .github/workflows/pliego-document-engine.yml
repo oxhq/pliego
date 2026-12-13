@@ -1,0 +1,103 @@
+name: Pliego document engine CI
+
+on:
+  pull_request:
+    paths:
+      - "document-engine/**"
+      - ".github/workflows/pliego-document-engine.yml"
+      - "ports/pliego/tests/check_controlled_capture.py"
+      - "ports/pliego/tests/fixtures/**"
+      - "components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"
+  push:
+    branches: ["main", "release/obscura-0.4-source"]
+    paths:
+      - "document-engine/**"
+      - ".github/workflows/pliego-document-engine.yml"
+      - "ports/pliego/tests/check_controlled_capture.py"
+      - "ports/pliego/tests/fixtures/**"
+      - "components/fonts/tests/support/dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pliego-document-engine-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Unsigned document candidate (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            name: Linux x64
+            target: x86_64-unknown-linux-gnu
+            executable: pliego
+          - runner: windows-2022
+            name: Windows x64
+            target: x86_64-pc-windows-msvc
+            executable: pliego.exe
+    env:
+      CARGO_BUILD_JOBS: "2"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned Rust compiler
+        run: rustup toolchain install 1.100.1 --profile minimal --target ${{ matrix.target }}
+
+      - name: Install Linux PDF verification tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends poppler-utils
+          printf '%s\n' 'pypdf==6.16.2 --hash=sha256:c8b09a59399062fb45a1b8156c18a787a10a3dae03ac9674397a226712c94604' > "$RUNNER_TEMP/pliego-ci-requirements.txt"
+          python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/pliego-ci-requirements.txt"
+
+      - name: Build, test and verify the unsigned archive
+        shell: pwsh
+        run: python -B document-engine/tools/ci-document-engine.py --target ${{ matrix.target }} --work (Join-Path $env:RUNNER_TEMP pliego-obscura-ci)
+
+      - uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Exercise the original PHP SDK against the extracted executable
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP pliego-obscura-ci
+          $sdk = Join-Path $work php-sdk
+          Copy-Item -LiteralPath document-engine/sdk/php -Destination $sdk -Recurse
+          $env:COMPOSER_DISABLE_NETWORK = '1'
+          composer --no-interaction --no-plugins --no-scripts "--working-dir=$sdk" dump-autoload
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          php (Join-Path $sdk tests/production_binary_test.php) (Join-Path $work ${{ matrix.executable }})
+
+      - name: Upload CI proof and receipts only (no binaries)
+        if: "!cancelled()"
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: document-engine-ci-proof-${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/pliego-obscura-ci/ci-archive.json
+            ${{ runner.temp }}/pliego-obscura-ci/ci-receipt.json
+            ${{ runner.temp }}/pliego-obscura-ci/reference/reference-report.json
+            ${{ runner.temp }}/pliego-obscura-ci/reference/*.log
+            ${{ runner.temp }}/pliego-obscura-ci/reference/wire.json
+            ${{ runner.temp }}/pliego-obscura-ci/legacy-controlled/proof.json
+            ${{ runner.temp }}/pliego-obscura-ci/wire.json
