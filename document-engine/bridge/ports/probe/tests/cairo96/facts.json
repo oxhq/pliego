@@ -1,0 +1,203 @@
+{
+  "schema": "pliego.cairo96-authored-facts",
+  "version": 1,
+  "ahem": {
+    "text": [
+      "REVIEW 42",
+      "SECOND PAGE"
+    ],
+    "anchors": {
+      "1": [
+        {
+          "name": "first-glyph",
+          "point": [
+            76,
+            76
+          ],
+          "rgb": [
+            23,
+            37,
+            84
+          ]
+        },
+        {
+          "name": "red-fill",
+          "point": [
+            100,
+            124
+          ],
+          "rgb": [
+            220,
+            38,
+            38
+          ]
+        },
+        {
+          "name": "border-top",
+          "point": [
+            100,
+            162
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-left",
+          "point": [
+            70,
+            185
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-right",
+          "point": [
+            254,
+            185
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-bottom",
+          "point": [
+            100,
+            214
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        }
+      ],
+      "2": [
+        {
+          "name": "first-glyph",
+          "point": [
+            76,
+            76
+          ],
+          "rgb": [
+            23,
+            37,
+            84
+          ]
+        },
+        {
+          "name": "blue-fill",
+          "point": [
+            100,
+            124
+          ],
+          "rgb": [
+            37,
+            99,
+            235
+          ]
+        },
+        {
+          "name": "border-top",
+          "point": [
+            100,
+            162
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-left",
+          "point": [
+            70,
+            185
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-right",
+          "point": [
+            254,
+            185
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        },
+        {
+          "name": "border-bottom",
+          "point": [
+            100,
+            214
+          ],
+          "rgb": [
+            22,
+            101,
+            52
+          ]
+        }
+      ]
+    },
+    "authority": "SDK production_review_test.php authored two-page fixture"
+  },
+  "invobook-simple-laravel12-repaired": {
+    "text": [
+      "Fixture Seller",
+      "Fixture Buyer",
+      "01K4A000000000000000000100",
+      "Fixture consultation",
+      "Fixture implementation",
+      "Four hundred fifty EUR"
+    ],
+    "regex": [
+      "450[.,]00",
+      "375[.,]00",
+      "75[.,]00"
+    ],
+    "authority": "benchmarks/integration/real_documents/fixtures/invobook/expected-facts.json"
+  },
+  "aureus-manufacturing-008-font-closed": {
+    "text": [
+      "V04/MO/001",
+      "Fixture Operator",
+      "V04 Assembly",
+      "V04 Frame",
+      "V04 Fastener",
+      "V04 Compound",
+      "Cutting",
+      "Assembly"
+    ],
+    "ordered": [
+      "V04 Frame",
+      "V04 Fastener",
+      "V04 Compound"
+    ],
+    "authority": "benchmarks/integration/real_documents/fixtures/manufacturing/synthetic-input.json"
+  },
+  "aureus-ledger-300-repaired": {
+    "text": [
+      "GL300 Synthetic Customer",
+      "Generated on March 31, 2026 at 12:00 PM"
+    ],
+    "ordered_ledger_markers": 300,
+    "authority": "benchmarks/integration/real_documents/ledger_oracle.py independent_inputs accounting fixture"
+  }
+}

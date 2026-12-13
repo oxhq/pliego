@@ -1,0 +1,45 @@
+{
+  "generator": "Pillow 12.3.0",
+  "authored_size": [
+    32,
+    16
+  ],
+  "rgb_quadrants": [
+    [
+      153,
+      0,
+      0
+    ],
+    [
+      32,
+      128,
+      224
+    ],
+    [
+      10,
+      200,
+      60
+    ],
+    [
+      240,
+      200,
+      20
+    ]
+  ],
+  "gray_quadrants": [
+    32,
+    128,
+    192,
+    240
+  ],
+  "options": "JPEG quality=98; RGB subsampling=0,1,2; explicit baseline/progressive; CMYK rejection control",
+  "files": {
+    "cmyk.jpg": "e09799984fc55c5f45e0e6bfa470e828a2b588977d7de3d84c6456fc89a93f19",
+    "gray-progressive.jpg": "13d71b8c750eba73a8966767d57da146bbdb76fe530610276f902f7949016d1a",
+    "gray.jpg": "38b2403003ddc0fb1d28d1e1e62f148c144b1ee22c33402ae868f7353591d01b",
+    "rgb-420.jpg": "0a86acbd70aab76ae635a613b21a5cc054160fc97ab3224e61489d00ff33cf3b",
+    "rgb-422.jpg": "bef8d822ab37e9a37226a64c904687123e9c632301054eead9e4f1fd88e7ede6",
+    "rgb-444.jpg": "3190ed639c725029d490499dc085cdb0b915288dba5f0b4b30d32c6bdd222759",
+    "rgb-progressive.jpg": "52a07ebc8179ee407975a9bf0d8d4b4405c45218992f5acb381ca12a444578a1"
+  }
+}

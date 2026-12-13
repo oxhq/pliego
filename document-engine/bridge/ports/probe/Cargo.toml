@@ -1,0 +1,43 @@
+[package]
+name = "pliego"
+version = "0.4.0-rc.1"
+license = "MPL-2.0"
+publish = false
+edition = "2024"
+autotests = false
+[dependencies]
+pliego-runtime = { path = "../../../obscura/crates/pliego-runtime" }
+obscura-dom = { path = "../../../obscura/crates/obscura-dom" }
+obscura-render = { path = "../../../obscura/crates/obscura-render", features=["paint"] }
+serde = { version="1", features=["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "=0.11.0"
+wuff = "=0.2.8"
+base64 = "0.22"
+url = "2.5"
+imagesize = "=0.14.0"
+krilla = { path="vendor/krilla-0.8.2", version = "=0.8.2", default-features = false, features = ["raster-images"] }
+vello_cpu = { version="=0.0.9", features = ["multithreading", "f32_pipeline"] }
+unicode-segmentation = "=1.13.3"
+libc = "0.2"
+rand = "0.10"
+same-file = "1"
+xml = "1.1"
+skrifa = "=0.42.1"
+image = { version="0.25", default-features=false, features=["png","jpeg"] }
+moxcms = "=0.8.1"
+png = "=0.18.1"
+zune-jpeg = "=0.5.15"
+ttf-parser = "0.25.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version="0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }
+[dev-dependencies]
+flate2 = "1"
+[lib]
+name="pliego"
+[features]
+default = ["document-session"]
+document-session=[]
+[profile.dev]
+debug=0

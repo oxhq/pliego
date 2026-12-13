@@ -1,0 +1,18 @@
+[package]
+name = "pliego-runtime"
+edition = "2024"
+version = "0.0.0"
+publish = false
+license = "MPL-2.0"
+
+# This crate does not inherit the headless browser workspace or its transports.
+[workspace]
+[dependencies]
+obscura-dom = { path = "../obscura-dom" }
+obscura-render = { path = "../obscura-render", default-features = false }
+serde_json = "1"
+sha2 = "=0.11.0"
+url = "2.5"
+v8 = "=158.1.0"
+[profile.dev]
+debug = 0

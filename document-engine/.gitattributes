@@ -1,0 +1,4 @@
+licenses/rusty-v8-150.4.0/** -text -whitespace
+obscura/crates/obscura-render/assets/LICENSE-*.txt -text -whitespace
+
+licenses/rusty-v8-158.1.0/** -text -whitespace

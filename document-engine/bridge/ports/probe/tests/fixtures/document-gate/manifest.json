@@ -1,0 +1,55 @@
+{
+  "schema": "pliego.document-gate-fixtures",
+  "version": 1,
+  "rights": "Locally authored synthetic business data; MPL-2.0",
+  "font": {
+    "path": "../text-scene/Ahem.ttf",
+    "source": "Existing vendored WPT Ahem test fixture",
+    "sha256": "b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448",
+    "sanitized_sha256": "649a7613cfa59d415188415e1488eb40fc9953742338a793538380234a539869"
+  },
+  "fixtures": [
+    {
+      "name": "invoice",
+      "path": "invoice.html",
+      "sha256": "d3dbd4b71b05c8c5645b062cd46583df61ed45fa8919bf15df60a61f1a4f4218",
+      "page_size": [612, 792],
+      "page_margins": [36, 36, 36, 36],
+      "expected_pages": 2,
+      "rows": 32,
+      "rows_per_page": 16,
+      "id_prefix": "INV-",
+      "id_width": 3,
+      "caption": "INVOICE PLG-2026-001",
+      "caption_x": 36,
+      "headers": ["ITEM", "QTY", "DESCRIPTION", "AMOUNT"],
+      "footer": ["TOTAL", "32", "MXN", "5280.00"],
+      "text_x": [41, 137, 209, 485],
+      "column_boundaries": [36.5, 132.5, 204.5, 480.5, 576.5],
+      "header_height": 32,
+      "natural_overflow": false,
+      "break_constraint": "forced-after"
+    },
+    {
+      "name": "statement-100-page",
+      "path": "statement.html",
+      "sha256": "3c34aebae2807910165c3634696bd1e54082f535b98f8368d221bd168030ad18",
+      "page_size": [612, 792],
+      "page_margins": [36, 36, 36, 36],
+      "expected_pages": 100,
+      "rows": 1600,
+      "rows_per_page": 16,
+      "id_prefix": "STMT-",
+      "id_width": 4,
+      "caption": "STATEMENT PLG-100",
+      "caption_x": 36,
+      "headers": ["ROW", "DATE", "DETAIL", "BALANCE"],
+      "footer": [],
+      "text_x": [41, 161, 257, 485],
+      "column_boundaries": [36.5, 156.5, 252.5, 480.5, 576.5],
+      "header_height": 40,
+      "natural_overflow": true,
+      "break_constraint": "auto"
+    }
+  ]
+}

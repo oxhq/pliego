@@ -1,0 +1,50 @@
+{
+    "name": "oxhq/pliego-php",
+    "description": "PHP client for deterministic one-shot Pliego document rendering",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "php-64bit": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Pliego\\Php\\": "src/"
+        }
+    },
+    "scripts": {
+        "test:api2": "@php tests/api2_contract_test.php",
+        "test:api2-render": "@php tests/api2_render_test.php",
+        "test:api2-scene": "@php tests/api2_scene_validation_test.php",
+        "test:windows-job-root": "@php tests/windows_private_job_test.php",
+        "test:doctor": ["@php tests/doctor_test.php", "@php tests/support_bundle_test.php"],
+        "test:timings": "@php tests/bridge_timings_test.php",
+        "test:cli-output": "@php tests/cli_output_bounds_test.php",
+        "test:preview-retention": "@php tests/preview_retention_test.php",
+        "test:native-process-cancellation": "@php tests/native_process_cancellation_test.php",
+        "test:preview": [
+            "@php tests/preview_identity_test.php --transport",
+            "@php tests/preview_resolution_test.php",
+            "@php tests/preview_resolution_eviction_test.php",
+            "@php tests/preview_resolution_snapshot_test.php",
+            "@php tests/preview_viewer_test.php"
+        ],
+        "test:preview-client": "node tests/preview_viewer_client_test.cjs",
+        "test": [
+            "@test:api2",
+            "@test:api2-render",
+            "@php tests/render_result_bytes_test.php",
+            "@test:api2-scene",
+            "@test:windows-job-root",
+            "@test:timings",
+            "@php tests/self_test.php",
+            "@test:cli-output",
+            "@php tests/timeout_test.php",
+            "@php tests/retention_test.php",
+            "@php tests/doctor_test.php",
+            "@test:preview",
+            "@test:preview-retention",
+            "@php examples/check-resource-modes.php"
+        ]
+    }
+}

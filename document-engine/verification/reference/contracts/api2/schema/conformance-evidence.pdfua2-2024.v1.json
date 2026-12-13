@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://pliego.dev/schema/conformance-evidence.pdfua2-2024.v1.json",
+  "title": "Pliego PDF/UA-2:2024 deterministic conformance evidence",
+  "description": "Bound official machine-validation summary. Runtime and consumers additionally verify actual PDF/scene/semantics/engine identities, PDF byte length and content-addressed resource closure. This summary does not establish human or assistive-technology acceptance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "profile",
+    "pdf_sha256",
+    "scene_sha256",
+    "semantics_sha256",
+    "engine",
+    "validation"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pliego.conformance-evidence.pdfua2-2024"
+    },
+    "version": {
+      "const": 1
+    },
+    "profile": {
+      "$ref": "document-semantics.pdfua2-2024.v1.json#/definitions/profile"
+    },
+    "pdf_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "scene_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "semantics_sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "engine": {
+      "$ref": "render-result.v1.json#/definitions/engine"
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "version",
+        "validator",
+        "validator_version",
+        "profile",
+        "java_sha256",
+        "jar_sha256",
+        "pdf_sha256",
+        "pdf_bytes",
+        "report"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pliego.ua2-validation"
+        },
+        "version": {
+          "const": 1
+        },
+        "validator": {
+          "const": "veraPDF"
+        },
+        "validator_version": {
+          "const": "1.30.3"
+        },
+        "profile": {
+          "const": "ua2"
+        },
+        "java_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "jar_sha256": {
+          "const": "19f6edd5c92841a38d9b3b018a555b7ba173b13e4e0d29edecc232e5ba6c1d70"
+        },
+        "pdf_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "pdf_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 18446744073709551615
+        },
+        "report": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "passed_rules",
+            "passed_checks"
+          ],
+          "properties": {
+            "passed_rules": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 18446744073709551615
+            },
+            "passed_checks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 18446744073709551615
+            }
+          }
+        }
+      }
+    }
+  }
+}

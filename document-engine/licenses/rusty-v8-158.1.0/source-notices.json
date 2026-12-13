@@ -1,0 +1,177 @@
+{
+  "scope": "Pinned upstream source notices only. Actual selected native link inventory not verified.",
+  "rusty_v8_tag": "v158.1.0",
+  "rusty_v8_commit": "f7258fb721d8c52a96ea366a94f67c17c846fbfe",
+  "v8_submodule_commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+  "native_link_inventory_complete": false,
+  "qualified_security": false,
+  "archive_provenance": [
+    {
+      "name": "librusty_v8_release_x86_64-unknown-linux-gnu.a.gz",
+      "publisher_reported_digest": "sha256:c5182b69b5530da17d086a99deb595509af439cc26cc3612713087ebd75b7894",
+      "size": 41726845,
+      "url": "https://github.com/denoland/rusty_v8/releases/download/v158.1.0/librusty_v8_release_x86_64-unknown-linux-gnu.a.gz"
+    },
+    {
+      "name": "rusty_v8_release_x86_64-pc-windows-msvc.lib.gz",
+      "publisher_reported_digest": "sha256:6eda664328789d105601de0388a136ab603c291a1ae2b77e6be99faae0b71745",
+      "size": 41460378,
+      "url": "https://github.com/denoland/rusty_v8/releases/download/v158.1.0/rusty_v8_release_x86_64-pc-windows-msvc.lib.gz"
+    }
+  ],
+  "notices": [
+    {
+      "path": "rusty-v8__LICENSE",
+      "url": "https://raw.githubusercontent.com/denoland/rusty_v8/f7258fb721d8c52a96ea366a94f67c17c846fbfe/LICENSE",
+      "commit": "f7258fb721d8c52a96ea366a94f67c17c846fbfe",
+      "verified_git_blob": "5a671244de937cfc449c42d48da7867e4f0a7852",
+      "sha256": "1c6356fb751d45f0c53093ebf8a7f5e580e802f51999178e19d60f3ec39e147d",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_abseil-cpp__LICENSE",
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp/+/9a0a43cbad88a77703bd73093011a62bbe0a6740/LICENSE?format=TEXT",
+      "commit": "9a0a43cbad88a77703bd73093011a62bbe0a6740",
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_dragonbox_src__LICENSE-Apache2-LLVM",
+      "url": "https://chromium.googlesource.com/external/github.com/jk-jeon/dragonbox/+/beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44/LICENSE-Apache2-LLVM?format=TEXT",
+      "commit": "beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44",
+      "sha256": "9e45e856bedccee9f67254082ca11851d954de2fed7448c4bed19ad9aab99a91",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_dragonbox_src__LICENSE-Boost",
+      "url": "https://chromium.googlesource.com/external/github.com/jk-jeon/dragonbox/+/beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44/LICENSE-Boost?format=TEXT",
+      "commit": "beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44",
+      "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_fast_float_src__LICENSE-APACHE",
+      "url": "https://chromium.googlesource.com/external/github.com/fastfloat/fast_float/+/42f254836ee416ffcf2f4e6576260003ac33d48c/LICENSE-APACHE?format=TEXT",
+      "commit": "42f254836ee416ffcf2f4e6576260003ac33d48c",
+      "sha256": "097a889aa954d04e088b790b10a4014d6189561d0a6013935a73ce3d4ddaaf06",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_fast_float_src__LICENSE-BOOST",
+      "url": "https://chromium.googlesource.com/external/github.com/fastfloat/fast_float/+/42f254836ee416ffcf2f4e6576260003ac33d48c/LICENSE-BOOST?format=TEXT",
+      "commit": "42f254836ee416ffcf2f4e6576260003ac33d48c",
+      "sha256": "8d8291caf1cee26d23acf3eb67c9f9a2d58f1c681b16a4fbe8cbfb9e3c0b5a9b",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_fast_float_src__LICENSE-MIT",
+      "url": "https://chromium.googlesource.com/external/github.com/fastfloat/fast_float/+/42f254836ee416ffcf2f4e6576260003ac33d48c/LICENSE-MIT?format=TEXT",
+      "commit": "42f254836ee416ffcf2f4e6576260003ac33d48c",
+      "sha256": "e562f3f974ced7e69dd1db77b820b36bcf8f30377f1aa105723fba449c53c4e6",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_fp16_src__LICENSE",
+      "url": "https://raw.githubusercontent.com/Maratyszcza/FP16/782eea126dc5c755827be751a099eb01826175cf/LICENSE",
+      "commit": "782eea126dc5c755827be751a099eb01826175cf",
+      "sha256": "17e4f539024be2749ee729d1e2f01d24cef12ece8c9bf18e91a4349be29c80bf",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_highway_src__LICENSE",
+      "url": "https://chromium.googlesource.com/external/github.com/google/highway/+/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE?format=TEXT",
+      "commit": "2607d3b5b0113992fe84d3848859eae13b3b52c1",
+      "sha256": "e340270d4f64384569a91d546acb5b094d69ce47f0c015db77abb74dc6f815af",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_icu__LICENSE",
+      "url": "https://chromium.googlesource.com/chromium/deps/icu/+/2a51536dfb3b448bdf3dae70c782ea2879c90904/LICENSE?format=TEXT",
+      "commit": "2a51536dfb3b448bdf3dae70c782ea2879c90904",
+      "sha256": "e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_libc++_src__LICENSE.TXT",
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxx/+/9ba7713d3a0f1e179904c984bb626748b15e57d6/LICENSE.TXT?format=TEXT",
+      "commit": "9ba7713d3a0f1e179904c984bb626748b15e57d6",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_libc++abi_src__LICENSE.TXT",
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libcxxabi/+/440f88852530ac197479edb1463dda1916692cce/LICENSE.TXT?format=TEXT",
+      "commit": "440f88852530ac197479edb1463dda1916692cce",
+      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_libunwind_src__LICENSE.TXT",
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libunwind/+/9e44ea2ff4f53a60c2a3d2b6f511d7bab9ab12f0/LICENSE.TXT?format=TEXT",
+      "commit": "9e44ea2ff4f53a60c2a3d2b6f511d7bab9ab12f0",
+      "sha256": "b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_llvm-libc_src__LICENSE.TXT",
+      "url": "https://chromium.googlesource.com/external/github.com/llvm/llvm-project/libc/+/631cc29c6dde5bafcf4b22674af6ecad67147977/LICENSE.TXT?format=TEXT",
+      "commit": "631cc29c6dde5bafcf4b22674af6ecad67147977",
+      "sha256": "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "third_party_partition_alloc__LICENSE",
+      "url": "https://chromium.googlesource.com/chromium/src/base/allocator/partition_allocator/+/566ebad54d97777c36615883259a9f9d2c106d37/LICENSE?format=TEXT",
+      "commit": "566ebad54d97777c36615883259a9f9d2c106d37",
+      "status": "not-resolved",
+      "reason": "HTTPError HTTP Error 404: Not Found"
+    },
+    {
+      "path": "third_party_simdutf__LICENSE",
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/simdutf/+/f7356eed293f8208c40b3c1b344a50bd70971983/LICENSE?format=TEXT",
+      "commit": "f7356eed293f8208c40b3c1b344a50bd70971983",
+      "sha256": "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f",
+      "status": "fetched-pinned-source"
+    },
+    {
+      "path": "v8__AUTHORS",
+      "url": "https://raw.githubusercontent.com/denoland/v8/297f7771e10071f09a77a53b3d1955957e4ceca5/AUTHORS",
+      "commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+      "sha256": "d33c8e265309811d9d45b8b5bc232679fc73915e995d8dbbefdcbc0372d3a489",
+      "status": "fetched-pinned-source",
+      "verified_git_blob": "4e43ea3d7e14b470725aeae2b04679197b343814"
+    },
+    {
+      "path": "v8__LICENSE",
+      "url": "https://raw.githubusercontent.com/denoland/v8/297f7771e10071f09a77a53b3d1955957e4ceca5/LICENSE",
+      "commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+      "sha256": "6ab33af8774a0f396ee3aeeb761e3229057682d6f9fa7f572e390c2cb3a6e509",
+      "status": "fetched-pinned-source",
+      "verified_git_blob": "9898b2d4833bfe87c05ba9106f082ed600bb2aab"
+    },
+    {
+      "path": "v8__LICENSE.fdlibm",
+      "url": "https://raw.githubusercontent.com/denoland/v8/297f7771e10071f09a77a53b3d1955957e4ceca5/LICENSE.fdlibm",
+      "commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+      "sha256": "e7115e18444dae09d17f361ddc365fb1d342640fe500796209c63f7c80dfae10",
+      "status": "fetched-pinned-source",
+      "verified_git_blob": "b54cb52278e1847b4f9faa1db09d6b526cd3ddc6"
+    },
+    {
+      "path": "v8__LICENSE.strongtalk",
+      "url": "https://raw.githubusercontent.com/denoland/v8/297f7771e10071f09a77a53b3d1955957e4ceca5/LICENSE.strongtalk",
+      "commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+      "sha256": "6a585a9f466654abc8fc0829d56b1bc987e3a073d31faa03bba37d33640a23cd",
+      "status": "fetched-pinned-source",
+      "verified_git_blob": "9bd62e4f231a357d47073bdece85373325dd732f"
+    },
+    {
+      "path": "v8__LICENSE.v8",
+      "url": "https://raw.githubusercontent.com/denoland/v8/297f7771e10071f09a77a53b3d1955957e4ceca5/LICENSE.v8",
+      "commit": "297f7771e10071f09a77a53b3d1955957e4ceca5",
+      "sha256": "4af93c12062c58058378de2397dc1c92bbff9ddfb1d583a01c84127557ce97ca",
+      "status": "fetched-pinned-source",
+      "verified_git_blob": "933718a9ef9dae4cb4afa56e490211760d8a949f"
+    }
+  ]
+}

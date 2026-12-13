@@ -1,0 +1,44 @@
+{
+  "schema": "pliego.antialias-compositing-microcases",
+  "version": 1,
+  "scope": "Minimal canonical integer-app-unit rectangle fixtures derived from retained production pixels. Mathematical microcases, not a fresh native renderer run. Native retained evidence supplies actual corresponding pixels.",
+  "page": {"size_app_units": {"width": 120, "height": 120}, "white_background": true},
+  "sample_pixel": [0, 0],
+  "cases": [
+    {
+      "name": "adjacent-yellow-opaque-rectangles-at-29-over-60-edge",
+      "operations": [
+        {"type":"path","bounds":{"x":0,"y":0,"width":29,"height":120},"data":"M 0 0 L 29 0 L 29 120 L 0 120 Z","fill":{"r":254,"g":243,"b":199,"a":255},"fill_rule":"non-zero"},
+        {"type":"path","bounds":{"x":29,"y":0,"width":91,"height":120},"data":"M 29 0 L 120 0 L 120 120 L 29 120 Z","fill":{"r":254,"g":243,"b":199,"a":255},"fill_rule":"non-zero"}
+      ],
+      "joint_area_RGB": [254,243,199],
+      "per_operation_coverage_rounded_RGB": [254,246,213],
+      "retained_native_corresponding_RGB": [254,246,213],
+      "source_case": "ledger page 1, pixel [542,209], operations 24/25"
+    },
+    {
+      "name": "adjacent-gray-opaque-rectangles-at-29-over-60-edge",
+      "operations": [
+        {"type":"path","bounds":{"x":0,"y":0,"width":29,"height":120},"data":"M 0 0 L 29 0 L 29 120 L 0 120 Z","fill":{"r":243,"g":244,"b":246,"a":255},"fill_rule":"non-zero"},
+        {"type":"path","bounds":{"x":29,"y":0,"width":91,"height":120},"data":"M 29 0 L 120 0 L 120 120 L 29 120 Z","fill":{"r":243,"g":244,"b":246,"a":255},"fill_rule":"non-zero"}
+      ],
+      "joint_area_RGB": [243,244,246],
+      "per_operation_coverage_rounded_RGB": [246,247,248],
+      "retained_native_corresponding_RGB": [246,247,248],
+      "source_case": "ledger page 2, pixel [542,46], operations 2/3"
+    },
+    {
+      "name": "white-cell-and-overlapping-one-pixel-gray-border-corner",
+      "operations": [
+        {"type":"path","bounds":{"x":51,"y":39,"width":69,"height":81},"data":"M 51 39 L 120 39 L 120 120 L 51 120 Z","fill":{"r":255,"g":255,"b":255,"a":255},"fill_rule":"non-zero"},
+        {"type":"path","bounds":{"x":21,"y":9,"width":60,"height":111},"data":"M 21 9 L 81 9 L 81 120 L 21 120 Z","fill":{"r":204,"g":204,"b":204,"a":255},"fill_rule":"non-zero"},
+        {"type":"path","bounds":{"x":21,"y":9,"width":99,"height":60},"data":"M 21 9 L 120 9 L 120 69 L 21 69 Z","fill":{"r":204,"g":204,"b":204,"a":255},"fill_rule":"non-zero"}
+      ],
+      "joint_area_unrounded_RGB": [226.8225,226.8225,226.8225],
+      "per_operation_coverage_rounded_RGB": [214,214,214],
+      "retained_native_corresponding_RGB": [214,214,214],
+      "source_case": "manufacturing page 1, pixel [45,590], operations 42/48/52"
+    }
+  ],
+  "interpretation": "Primitive coverage is rasterized and composited separately in operation order. Adjacent fills or overlapping borders retain coverage correlation artifacts. Pointwise geometric composition followed by one area integration is a different oracle; changing tolerance would not correct that semantic assumption."
+}

@@ -1,0 +1,4 @@
+Pliego reference commit: 2fa0fcecf418ac188f7a078109b4a5e7b7ff096b.
+The API 2 fixtures, schemas and executable oracles here are exact source archive
+copies. Update only by taking and recording a new source revision. They are test
+inputs, not part of the runtime archive. No Servo implementation is used here.

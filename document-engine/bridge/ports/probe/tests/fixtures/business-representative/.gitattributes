@@ -1,0 +1,2 @@
+# Preserve the copied provenance bytes bound by manifest.json.
+assets/jpeg-provenance.json binary

@@ -1,0 +1,71 @@
+{
+  "schema": "pliego.cairo96-acceptance-profile",
+  "version": 1,
+  "name": "normal-unhinted-Cairo96-per-paint-AA",
+  "status": "user-approved-bounded-contract",
+  "scope": "Exact retained static glyf fonts, axis-aligned filled rectangle paths and nonpainting links only. No all-reader, arbitrary font, image, SVG-general or accessibility claim.",
+  "reader": {
+    "name": "pdftocairo",
+    "version": "26.07.0",
+    "dpi": 96,
+    "sha256": "sha256:d4cea967d1d5063951e9a4077f05e061b74c896777db47950e733da949a943b4",
+    "text_tool_sha256": "sha256:1d1007cd28967c616282a6b29c2daac7902d68ba4563f8c57fcc8e153bb0466f"
+  },
+  "unchanged_local_metrics": {
+    "maximum_mean_absolute_channel_error": 8.0,
+    "maximum_changed_pixel_fraction": 0.2,
+    "channel_difference_threshold": 24,
+    "ROI_authority": "existing check_preview_product.compare_page em-neighborhood and typed-path definitions unchanged",
+    "comparator_sha256": "sha256:1c1cc9ca28d61545afdd9943d8c1992694d8a6f3d5fe5c49889000f12d239ff0"
+  },
+  "analytic_background": {
+    "outside_actual_font_support_maximum_RGB_byte_difference": 1,
+    "page_base": "white",
+    "paths": "each filled axis-aligned rectangle independently exact-area antialiased AFTER exact physical clipping; effective alpha=retained opacity*coverage; ordered sRGB source-over; final nearest-byte quantization; no broad path bounds exemption"
+  },
+  "font_support": {
+    "authority": "retained TTF actual glyph outlines, final canonical glyph positions and sizes",
+    "maximum_quadratic_curve_approximation_css_pixels": 0.125,
+    "support_raster": "8x subpixel center nonzero winding with any-hit pixel support, then fixed 1px Chebyshev fringe",
+    "antialias_fringe_css_pixels": 1.0,
+    "counters": "nonzero winding support; holes retained before fixed fringe",
+    "bbox_exemption": false,
+    "variation_or_non_glyf_fallback": false
+  },
+  "mask_sanity": "Report foreground support pixels, image pixels, union/intersection coverage and outside-support tested pixels per page; no fitted percentage cap. Fail empty tested background or unresolvable support.",
+  "controls": "Require baseline pass, changed pixels confirmed and mutant fail for actual-glyph omission/one-pixel displacement; barcode/border omission/displacement/color; ghost ink outside actual glyph support inside a counter and broad rectangle; page ordering where distinct pages exist.",
+  "retained_old_gate": "Old whole-page MAE<=1 and changed fraction<=0.01 remain failed diagnostic evidence and are neither overwritten nor relabelled by this separate profile.",
+  "required_page_count": 17,
+  "required_applicable_controls": 76,
+  "required_case_pages": {
+    "ahem": 2,
+    "aureus-ledger-300-repaired": 13,
+    "aureus-manufacturing-008-font-closed": 1,
+    "invobook-simple-laravel12-repaired": 1
+  },
+  "success_contract": "Pass only all identity, source, authored facts, anchors, page/local/background baselines, exact17-page inventory and exact76 applicable discriminating controls. Does not prove arbitrary HTML/fonts, other PDF readers, PDF/UA or release readiness.",
+  "approved_content": {
+    "ahem": {
+      "scene_sha256": "sha256:4ead38de1bda55c631cd98a11d4e41c94c1071eca621fabd5e3a72a63d09d5a7",
+      "pdf_sha256": "sha256:ed77c727df69b36d3866447e19387b06f2d9555668b9153e041a38a603ae2239"
+    },
+    "aureus-ledger-300-repaired": {
+      "scene_sha256": "sha256:05cdc166478f022b999b7fad359ba69328da923ad3843e717d50b03752ebfbf5",
+      "pdf_sha256": "sha256:88c06f30f90c67c533f3263f961eb0087769d98d6cc3d6c5a34cf440a1cb835e"
+    },
+    "aureus-manufacturing-008-font-closed": {
+      "scene_sha256": "sha256:061550ac75bf59f40df9853f79becf309e8f5fd75db2626fb8538d2a7aba90ee",
+      "pdf_sha256": "sha256:b056e1de3ef78740f1641ddf42817be454f705220322d2dc09aad3b81300d64a"
+    },
+    "invobook-simple-laravel12-repaired": {
+      "scene_sha256": "sha256:833dc43ad4fbe9dc2e79deb7d5e17745d66189c110e13d00b7f913b7099ebb12",
+      "pdf_sha256": "sha256:17e76afb019dd1cde6e2a35160d31cf3ba3cbc9581a96c2f9ff3e1bdbf954aaa"
+    }
+  },
+  "model_evidence": "model_cases.json: independent per-paint coverage predicts the three retained representative pixels; v1 joint-area diagnostic failures are preserved externally and are not relabelled.",
+  "acceptance_result": "bounded_contract_passed is true only when all source/tool/fixture/fact/baseline/control checks pass. It is not a release or all-reader parity claim.",
+  "python_dependencies": {
+    "numpy": "2.3.5",
+    "Pillow": "12.3.0"
+  }
+}
